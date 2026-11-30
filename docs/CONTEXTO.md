@@ -4,6 +4,10 @@
 
 Intermedios Gestión centraliza clientes, ventas, cartera y producción publicitaria para una sola sede y hasta 20 usuarios activos (cupo ampliado por el usuario el 20/11). Los roles son ADMINMASTER, ADMIN_GENERAL, APOYO_COMERCIAL, DISENO, IMPRESION, TALLER, INSTALADOR y ADMIN_INSTALADORES. Las fuentes de Downloads y el PDF son referencias de solo lectura; las instrucciones directas del usuario prevalecen.
 
+## Instalaciones
+
+Para las funciones de campo entregadas el 30/11, consultar la sección «Operación de campo» de `docs/INSTALACIONES_PRODUCCION.md`. Instalaciones incorpora verificación de distancia al sitio, referencias y avances privados, impresión de fichas, comentarios de cierre y cortes de productividad. La activación de GPS del sitio y fotos necesita 018 y 019 respectivamente.
+
 ## Gestión de usuarios
 
 ADMINMASTER puede editar nombre, correo y rol desde Usuarios, además de activar/desactivar y restablecer contraseñas. Desde el19/11 se permite Eliminar usuario dentro de Editar, con confirmación. La cuenta deja de aparecer y no puede ingresar, editarse, reactivarse ni restablecerse. Su identidad y nombre se conservan para las OT, pagos, eventos y trabajos existentes. El correo queda disponible para una nueva cuenta, que tendrá ID distinto y no heredará registros. No se puede eliminar la propia cuenta ni dejar al sistema sin Adminmaster activo; los demás perfiles no administran cuentas. Requiere017 en Supabase; no se han eliminado usuarios reales desde este desarrollo ni aplicado SQL productivo.

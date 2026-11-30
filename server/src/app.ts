@@ -110,8 +110,10 @@ export async function createApp(db: Database, config: AppConfig): Promise<Expres
   app.use(corsMiddleware(config));
   app.use('/api/v1', requireAllowedOrigin(config));
   app.use('/api/v1', requireJsonWrites());
-  // A single optimized evidence photo; retain the existing small limit everywhere else.
+  // Only installation endpoints that accept bounded JPEGs need larger JSON bodies.
   app.post('/api/v1/installations/:id/evidence', express.json({ limit: '256kb' }));
+  app.post('/api/v1/installations', express.json({ limit: '256kb' }));
+  app.post('/api/v1/installations/:id/progress', express.json({ limit: '1320kb' }));
   app.use(express.json({ limit: JSON_LIMIT }));
 
   const auth = await createAuth(db, config);

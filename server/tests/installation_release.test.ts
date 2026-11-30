@@ -67,5 +67,22 @@ describe('Publicación de Instalaciones antes de aplicar SQL',()=>{
     expect((await edit('Corrección durante configuración incompleta',activeEdit.body.order.version)).status).toBe(200);
     await db.exec('ALTER TABLE installation_team_requests_pending RENAME TO installation_team_requests');
     expect((await request(app).get(`${API}/installations`).set('Cookie',cookie)).status).toBe(200);
+
+    // Reproduce an existing ready OT while production SQL 018/019 is applied in stages.
+    const orderId=created.body.order.id;
+    await db.query("UPDATE orders SET requires_installation=true,status='PENDING_INSTALLATION' WHERE id=$1",[orderId]);
+    await db.query("UPDATE order_activities SET status='COMPLETED',started_at=now(),completed_at=now() WHERE order_id=$1",[orderId]);
+    const photo=Buffer.from([255,216,255,192,0,11,8,0,1,0,1,1,1,17,0,255,218,0,8,1,1,0,0,63,0,0,255,217]).toString('base64');
+    const plan={requestId:randomUUID(),orderId,address:'Fachada principal',worksite:{latitude:7.12,longitude:-73.12},
+      scheduledStartAt:'2026-11-30T14:00:00Z',scheduledEndAt:'2026-11-30T17:00:00Z',referenceImageBase64:photo};
+    const program=()=>request(app).post(`${API}/installations`).set('Origin',ORIGIN).set('Cookie',cookie).set('X-CSRF-Token',csrf).send(plan);
+    expect((await program()).body.error.code).toBe('WORKSITE_SETUP_REQUIRED');
+    await db.exec(await readFile(new URL('018_installation_worksite.sql',directory),'utf8'));
+    expect((await program()).body.error.code).toBe('INSTALLATION_PHOTOS_SETUP_REQUIRED');
+    expect((await db.query('SELECT id FROM installations WHERE order_id=$1',[orderId])).rows).toHaveLength(0);
+    await db.exec(await readFile(new URL('019_installation_photos.sql',directory),'utf8'));
+    const published=await program();
+    expect(published.status,JSON.stringify(published.body)).toBe(201);
+    expect(published.body.installation.worksite).toEqual(plan.worksite);
   });
 });

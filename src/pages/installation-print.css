@@ -1,0 +1,21 @@
+.installation-print-sheet { display: none; }
+@media print {
+  body:has(> .installation-print-sheet) { overflow: visible !important; }
+  body:has(> .installation-print-sheet) > :not(.installation-print-sheet) { display: none !important; }
+  .installation-print-sheet { display: block; color: #172538; font: 10pt/1.4 Arial, sans-serif; overflow-wrap: anywhere; print-color-adjust: exact; }
+  .installation-print-sheet header { display: flex; align-items: center; justify-content: space-between; gap: 1cm; border-bottom: 2px solid #ea580c; padding-bottom: 4mm; }
+  .installation-print-sheet header div { text-align: right; }
+  .installation-print-sheet h1 { font-size: 18pt; }
+  .installation-print-sheet h2 { margin: 6mm 0 2mm; font-size: 13pt; }
+  .installation-print-sheet h3 { margin-top: 3mm; font-size: 10pt; }
+  .installation-print-sheet h2, .installation-print-sheet h3 { break-after: avoid; }
+  .installation-print-sheet p, .installation-print-sheet dd { margin: 1mm 0; white-space: pre-line; }
+  .installation-print-sheet dl { display: grid; grid-template-columns: 1fr 1fr; gap: 3mm; padding: 3mm 0; }
+  .installation-print-sheet dt { color: #475569; font-weight: bold; }
+  .installation-print-sheet li, .installation-print-sheet tr { break-inside: avoid; }
+  .installation-print-sheet ul { padding-left: 5mm; }
+  .installation-print-sheet table { width: 100%; border-collapse: collapse; table-layout: fixed; }
+  .installation-print-sheet td, .installation-print-sheet th { text-align: left; padding: 2mm; border-bottom: 1px solid #d9e0e8; white-space: normal; }
+  .installation-print-gallery { display: block; }
+  .installation-print-photo { display: inline-block; width: 46%; height: 44mm; object-fit: contain; margin: 1mm; vertical-align: top; break-inside: avoid; }
+}

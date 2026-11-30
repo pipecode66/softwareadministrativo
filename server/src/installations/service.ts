@@ -4,6 +4,7 @@ import type { AuthSession, Role } from '../contracts.js';
 import type { Database, SqlConnection } from '../db/types.js';
 import { ApiError } from '../errors.js';
 import { requireCurrentActor } from '../security/actor.js';
+import { progressPhotosSchema } from './schemas.js';
 import { createInstallationSchema, installationActionSchema, installationEvidenceSchema,
   installationListSchema, createTeamSchema, updateTeamSchema, type InstallationActionInput, type locationSchema } from './schemas.js';
 
@@ -12,6 +13,7 @@ interface InstallationRow {
   id:string; order_id:string; installer_id:string|null; status:Status; version:number; cycle:number;
   scheduled_start_at:Date|string; scheduled_end_at:Date|string;
   address:string; contact_name:string; contact_phone:string; instructions:string;
+  site_latitude?:number|null; site_longitude?:number|null;
   started_at:Date|string|null; completed_at:Date|string|null; active_since:Date|string|null;
   work_seconds:string|number; result:string|null;
   checklist:{mounted:boolean;electrical:'VERIFIED'|'NOT_APPLICABLE'}|null;
@@ -107,7 +109,7 @@ function dto(row:InstallationRow,actor?:{id:string;role:Role}) {
       arrivedAt:iso(member.arrived_at),checkedOutAt:iso(member.checked_out_at),
       netWorkMinutes:Math.round((Number(member.work_seconds)+(member.active_since?
         Math.max(0,(Date.now()-new Date(member.active_since).getTime())/1000):0))/6)/10})),
-    address:row.address,contactName:row.contact_name,contactPhone:row.contact_phone,instructions:row.instructions,
+    address:row.address,worksite:siteOf(row),contactName:row.contact_name,contactPhone:row.contact_phone,instructions:row.instructions,
     startedAt:iso(row.started_at),completedAt:iso(row.completed_at),result:row.result,checklist:row.checklist,
     locationException:row.location_exception,locationExceptionReason:row.location_exception_reason,
     evidence:evidenceDto(row),createdAt:iso(row.created_at)!,updatedAt:iso(row.updated_at)!,
@@ -201,15 +203,38 @@ async function writeEvent(tx:SqlConnection,row:InstallationRow,actorId:string,ac
 async function serverNow(tx:SqlConnection) {
   return new Date((await tx.query<{at:Date|string}>('SELECT clock_timestamp() AS at')).rows[0].at);
 }
+function siteOf(row:InstallationRow) {
+  return row.site_latitude!=null && row.site_longitude!=null
+    ? {latitude:row.site_latitude,longitude:row.site_longitude} : null;
+}
+async function requireWorksiteSchema(tx:SqlConnection) {
+  const {rows}=await tx.query<{ready:boolean}>(`SELECT EXISTS (
+    SELECT 1 FROM pg_attribute WHERE attrelid='installations'::regclass
+    AND attname='site_latitude' AND NOT attisdropped) AS ready`);
+  if(!rows[0]?.ready) throw new ApiError(503,'WORKSITE_SETUP_REQUIRED','Aplica la migración 018 para guardar el punto de instalación.');
+}
 function validateLocation(location:z.infer<typeof locationSchema>|undefined,row:InstallationRow,now:Date) {
+  const site=siteOf(row);
+  if(!site) throw new ApiError(409,'WORKSITE_REQUIRED','Administración debe confirmar el punto de esta dirección en Corregir datos de instalación antes de registrar la jornada.');
   if(!location) {
     if(row.location_exception) return {locationException:true,reason:row.location_exception_reason};
     throw new ApiError(400,'LOCATION_REQUIRED','Activa la ubicación para registrar llegada o salida. Si no está disponible, solicita una excepción a Administración.','location');
   }
   const age=now.getTime()-new Date(location.capturedAt).getTime();
-  if(age>300000 || age < -60000) throw new ApiError(400,'LOCATION_STALE','La ubicación está desactualizada. Obtén una nueva antes de guardar.','location');
-  if(location.accuracy>250) throw new ApiError(400,'LOCATION_INACCURATE','La ubicación necesita una precisión de 250 metros o mejor. Inténtalo de nuevo o solicita una excepción a Administración.','location');
-  return {location};
+  if(age>60000 || age < -10000) throw new ApiError(400,'LOCATION_STALE','La ubicación está desactualizada. Obtén una nueva antes de guardar.','location');
+  const radians=(degrees:number)=>degrees*Math.PI/180;
+  const deltaLat=radians(location.latitude-site.latitude),deltaLon=radians(location.longitude-site.longitude);
+  const haversine=Math.sin(deltaLat/2)**2+Math.cos(radians(site.latitude))*Math.cos(radians(location.latitude))*Math.sin(deltaLon/2)**2;
+  const distance=2*6371000*Math.asin(Math.sqrt(Math.min(1,haversine)));
+  const radiusMeters=100;
+  const proof={location,worksite:site,radiusMeters,distanceMeters:Math.round(distance)};
+  if(location.accuracy>50 && distance-location.accuracy<=radiusMeters) {
+    if(row.location_exception) return {...proof,locationException:true,reason:row.location_exception_reason};
+    throw new ApiError(400,'LOCATION_INACCURATE',`El celular reporta una precisión de ±${Math.ceil(location.accuracy)} m. Activa la ubicación precisa y vuelve a intentar hasta obtener 50 m o mejor.`,'location');
+  }
+  if(distance+location.accuracy>radiusMeters) throw new ApiError(400,'LOCATION_OUTSIDE_WORKSITE',
+    `El celular te sitúa a ${Math.round(distance)} m del punto de trabajo, con una precisión de ±${Math.ceil(location.accuracy)} m. Para registrar la jornada, la lectura completa debe quedar dentro de ${radiusMeters} m. Verifica el punto en Maps y vuelve a intentarlo en el lugar.`,'location');
+  return proof;
 }
 function metrics(rows:InstallationRow[],now:Date,netSeconds?:number):Metrics {
   const month=new Intl.DateTimeFormat('en-CA',{timeZone:'America/Bogota',year:'numeric',month:'2-digit'}).format(now);
@@ -284,7 +309,8 @@ export async function getInstallation(db:Database,auth:AuthSession,id:string) {
       occurred_at:Date|string;from_status:Status|null;to_status:Status;details:Record<string,unknown>}>(`
       SELECT e.id,e.action,e.actor_id,u.name AS actor_name,u.role AS actor_role,e.occurred_at,e.from_status,e.to_status,e.details
       FROM installation_events e JOIN users u ON u.id=e.actor_id WHERE e.installation_id=$1
-      ORDER BY e.occurred_at DESC,e.id DESC`,[id])).rows;
+        AND (e.action <> 'member-feedback' OR $2 OR e.actor_id=$3)
+      ORDER BY e.occurred_at DESC,e.id DESC`,[id,admin(actor.role),actor.id])).rows;
     return {installation:dto(row,actor),events:events.map(event=>({id:event.id,action:event.action,
       actor:{id:event.actor_id,name:event.actor_name,role:event.actor_role},occurredAt:iso(event.occurred_at)!,
       fromStatus:event.from_status,toStatus:event.to_status,details:event.details}))};
@@ -306,16 +332,26 @@ export async function createInstallation(db:Database,auth:AuthSession,input:z.in
     if(duplicate) throw new ApiError(409,'INSTALLATION_EXISTS','Esta OT ya tiene una instalación. Abre la existente para administrarla.');
     const assignment=await resolveAssignment(tx,parsed);
     const id=randomUUID();
+    await requireWorksiteSchema(tx);
     await tx.query(`INSERT INTO installations
-      (id,order_id,installer_id,status,scheduled_start_at,scheduled_end_at,address,contact_name,contact_phone,instructions,created_by,team_id,team_name)
-      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)`,
+      (id,order_id,installer_id,status,scheduled_start_at,scheduled_end_at,address,contact_name,contact_phone,instructions,created_by,team_id,team_name,site_latitude,site_longitude)
+      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)`,
     [id,parsed.orderId,assignment.leader,assignment.leader?'ASSIGNED':'PENDING',parsed.scheduledStartAt,
-      parsed.scheduledEndAt,parsed.address,parsed.contactName,parsed.contactPhone,parsed.instructions,actor.id,assignment.teamId,assignment.teamName]);
+      parsed.scheduledEndAt,parsed.address,parsed.contactName,parsed.contactPhone,parsed.instructions,actor.id,assignment.teamId,assignment.teamName,parsed.worksite.latitude,parsed.worksite.longitude]);
     await replaceMembers(tx,{id,cycle:1},assignment.ids);
+    let referencePhotoId: string | undefined;
+    if (parsed.referenceImageBase64) {
+      await requirePhotoStorage(tx);
+      referencePhotoId = randomUUID();
+      await tx.query('INSERT INTO installation_photos (id,installation_id,position,uploaded_by,image) VALUES ($1,$2,1,$3,$4)',
+        [referencePhotoId,id,actor.id,jpegBytes(parsed.referenceImageBase64)]);
+    }
     const row=await rowOf(tx,id);
     await writeEvent(tx,row,actor.id,'create',null,'Programó la instalación.',{
+      ...(referencePhotoId ? {referencePhotoId} : {}),
       installerId:row.installer_id,installerName:row.installer_name,members:row.members.map(member=>({userId:member.user_id,name:member.name})),
-      teamId:row.team_id,teamName:row.team_name,scheduledStartAt:iso(row.scheduled_start_at),scheduledEndAt:iso(row.scheduled_end_at)});
+      teamId:row.team_id,teamName:row.team_name,scheduledStartAt:iso(row.scheduled_start_at),scheduledEndAt:iso(row.scheduled_end_at),
+      worksite:parsed.worksite});
     await saveRequest(tx,actor.id,parsed.requestId,id,hash);
     return {installation:dto(row,actor),replayed:false};
   });
@@ -329,21 +365,42 @@ export async function changeInstallation(db:Database,auth:AuthSession,id:string,
     const hash=fingerprint({operation:'action',id,...parsed});
     if(await requestReplay(tx,actor.id,parsed.requestId,hash)) return {installation:dto(row,actor),replayed:true};
     if(row.version!==parsed.version) throw conflict('Otra persona actualizó esta instalación. Recarga sus datos antes de continuar.');
+    if(parsed.action==='member-feedback') {
+      requireInstaller(actor,row);
+      if(actor.id===row.installer_id) throw new ApiError(403,'FORBIDDEN','El comentario de cierre corresponde a los integrantes distintos del líder.');
+      const member=row.members.find(person=>person.user_id===actor.id);
+      if(!member?.arrived_at || !member.checked_out_at) throw conflict('Registra tu salida antes de enviar un comentario de cierre.');
+      await tx.query('UPDATE installations SET version=version+1,updated_at=clock_timestamp() WHERE id=$1',[id]);
+      const updated=await rowOf(tx,id);
+      await writeEvent(tx,updated,actor.id,parsed.action,row.status,'Registró un comentario de cierre.',
+        {category:parsed.category,note:parsed.note});
+      await saveRequest(tx,actor.id,parsed.requestId,id,hash);
+      return {installation:dto(updated,actor),replayed:false};
+    }
     if(row.status==='COMPLETED') throw conflict('La instalación ya está finalizada.');
     if(parsed.action==='edit-details') {
       requireAdmin(actor);
+      await requireWorksiteSchema(tx);
       const fields=[['address','address','Dirección'],['contact_name','contactName','Contacto'],
         ['contact_phone','contactPhone','Teléfono de contacto'],['instructions','instructions','Indicaciones']] as const;
       const changes=fields.flatMap(([column,field,label])=>row[column]===parsed[field]?[]:
         [{label,before:row[column],after:parsed[field]}]);
+      const previousSite=siteOf(row);
+      const changedPin=previousSite?.latitude!==parsed.worksite.latitude || previousSite?.longitude!==parsed.worksite.longitude;
+      const siteChange=changedPin?[{label:'Punto de trabajo',before:previousSite?`${previousSite.latitude}, ${previousSite.longitude}`:'',
+        after:`${parsed.worksite.latitude}, ${parsed.worksite.longitude}`}]:[];
+      const changedSite=changedPin || row.address!==parsed.address;
       // Correcting logistics must not restart, pause or replace anyone's attendance.
       // It remains available while production is being corrected or the visit is postponed.
       await tx.query(`UPDATE installations SET address=$2,contact_name=$3,contact_phone=$4,instructions=$5,
+        site_latitude=$6,site_longitude=$7,
+        location_exception=CASE WHEN $8 THEN false ELSE location_exception END,
+        location_exception_reason=CASE WHEN $8 THEN NULL ELSE location_exception_reason END,
         updated_at=clock_timestamp(),version=version+1 WHERE id=$1`,
-      [id,parsed.address,parsed.contactName,parsed.contactPhone,parsed.instructions]);
+      [id,parsed.address,parsed.contactName,parsed.contactPhone,parsed.instructions,parsed.worksite.latitude,parsed.worksite.longitude,changedSite]);
       const updated=await rowOf(tx,id);
       await writeEvent(tx,updated,actor.id,parsed.action,row.status,'Corrigió los datos del lugar de instalación.',
-        {reason:parsed.reason,changes});
+        {reason:parsed.reason,changes:[...changes,...siteChange],...(changedSite&&row.location_exception?{exceptionCleared:true}:{})});
       await saveRequest(tx,actor.id,parsed.requestId,id,hash);
       return {installation:dto(updated,actor),replayed:false};
     }
@@ -356,7 +413,7 @@ export async function changeInstallation(db:Database,auth:AuthSession,id:string,
     let result=row.result,checklist=row.checklist,teamId=row.team_id,teamName=row.team_name;
     let exception=row.location_exception,exceptionReason=row.location_exception_reason;
     let summary='',details:Record<string,unknown>={};
-    const segments:Array<{workedById:string;elapsedSeconds:number}>=[];
+    const segments:Array<{workedById:string;elapsedSeconds:number;endedAt:string}>=[];
     const person=row.members.find(member=>member.user_id===actor.id);
     const requireState=(...states:Status[])=>{if(!states.includes(row.status)) throw conflict('El estado actual de la instalación no permite esta acción.');};
     const requirePersonState=(...states:MemberRow['status'][])=>{
@@ -373,11 +430,17 @@ export async function changeInstallation(db:Database,auth:AuthSession,id:string,
     const stopPerson=(member:MemberRow)=>{
       if(member.active_since) {
         const elapsedSeconds=Math.max(0,(now.getTime()-new Date(member.active_since).getTime())/1000);
-        member.work_seconds=Number(member.work_seconds)+elapsedSeconds;segments.push({workedById:member.user_id,elapsedSeconds});
+        member.work_seconds=Number(member.work_seconds)+elapsedSeconds;
+        segments.push({workedById:member.user_id,elapsedSeconds,endedAt:now.toISOString()});
       }
       member.active_since=null;
     };
     switch(parsed.action) {
+      case 'request-progress':
+        requireAdmin(actor);requireState('ASSIGNED','IN_PROGRESS','PAUSED');
+        await requirePhotoStorage(tx);
+        summary='Solicitó un avance fotográfico.';
+        details={note:parsed.note};break;
       case 'assign':
         requireAdmin(actor);requireState('PENDING','ASSIGNED','POSTPONED');
         const assignment=await resolveAssignment(tx,parsed,true);
@@ -408,7 +471,8 @@ export async function changeInstallation(db:Database,auth:AuthSession,id:string,
         summary=parsed.kind==='LUNCH'?'Inició una pausa de almuerzo.':'Inició una pausa de descanso.';
         details={kind:parsed.kind,...(parsed.note?{note:parsed.note}:{})};break;
       case 'resume':
-        requireState('IN_PROGRESS','PAUSED');requirePersonState('PAUSED');person!.status='IN_PROGRESS';person!.active_since=now;
+        requireState('IN_PROGRESS','PAUSED');requirePersonState('PAUSED');
+        details=validateLocation(parsed.location,row,now);person!.status='IN_PROGRESS';person!.active_since=now;
         await savePerson(person!);status='IN_PROGRESS';
         summary='Finalizó la pausa y reanudó la instalación.';break;
       case 'checkout':
@@ -436,6 +500,7 @@ export async function changeInstallation(db:Database,auth:AuthSession,id:string,
         stopPerson(person!);person!.status='CHECKED_OUT';person!.checked_out_at??=now;await savePerson(person!);
         status='COMPLETED';completedAt=now.toISOString();result=parsed.result;checklist=parsed.checklist;
         summary='Finalizó la instalación.';details={...details,result,checklist,photoId:parsed.photoId,
+          completedAt,scheduledEndAt:end,participantIds:row.members.filter(member=>member.arrived_at).map(member=>member.user_id),
           ...(absent.length?{absentMembers:absent.map(member=>({userId:member.user_id,name:member.name})),absentMembersReason:parsed.absentMembersReason}:{})};
         await tx.query(`UPDATE orders SET status='INSTALLED',installed_at=$2,installation_note=$3,
           updated_at=$2,version=version+1 WHERE id=$1`,[row.order_id,now.toISOString(),result.slice(0,2000)]);
@@ -470,6 +535,60 @@ export async function changeInstallation(db:Database,auth:AuthSession,id:string,
       ...(segments.length?{workSegments:segments}:{})},row.order_status);
     await saveRequest(tx,actor.id,parsed.requestId,id,hash);
     return {installation:dto(updated,actor),replayed:false};
+  });
+}
+
+async function requirePhotoStorage(tx:SqlConnection) {
+  const result=await tx.query<{ready:boolean}>("SELECT to_regclass('installation_photos') IS NOT NULL AS ready");
+  if(!result.rows[0].ready) throw new ApiError(503,'INSTALLATION_PHOTOS_SETUP_REQUIRED',
+    'Las imágenes de referencia y los avances requieren aplicar la migración 019 de Instalaciones.');
+}
+
+export async function saveProgressPhotos(db:Database,auth:AuthSession,id:string,input:z.input<typeof progressPhotosSchema>) {
+  const parsed=progressPhotosSchema.parse(input);
+  return db.transaction(async tx=>{
+    const actor=await requireCurrentActor(tx,auth,['INSTALADOR']);
+    const row=await lockInstallation(tx,id);
+    checkOwner(actor,row);
+    await requirePhotoStorage(tx);
+    const hash=fingerprint({operation:'progress-photos',id,...parsed});
+    if(await requestReplay(tx,actor.id,parsed.requestId,hash)) return {installation:dto(row,actor),replayed:true};
+    if(row.version!==parsed.version) throw conflict('Otra persona actualizó la instalación. Actualiza el detalle para enviar el avance.');
+    const member=row.members.find(person=>person.user_id===actor.id);
+    if(!row.production_ready || !['IN_PROGRESS','PAUSED'].includes(row.status) ||
+      !member || !['IN_PROGRESS','PAUSED'].includes(member.status)) {
+      throw conflict('Para enviar un avance debes registrar tu llegada y tener la visita en curso.');
+    }
+    const pending=await tx.query(`SELECT id FROM installation_events e
+      WHERE e.id=$1 AND e.installation_id=$2 AND e.action='request-progress'
+        AND NOT EXISTS (SELECT 1 FROM installation_photos p WHERE p.requested_event_id=e.id)`,[parsed.progressRequestId,id]);
+    if(!pending.rows.length) throw conflict('La solicitud de avance no está pendiente en esta instalación.');
+    const photoIds:string[]=[];
+    for(const image of parsed.images) {
+      const photoId=randomUUID();
+      await tx.query(`INSERT INTO installation_photos (id,installation_id,requested_event_id,position,uploaded_by,image)
+        VALUES ($1,$2,$3,$4,$5,$6)`,[photoId,id,parsed.progressRequestId,photoIds.length+1,actor.id,jpegBytes(image)]);
+      photoIds.push(photoId);
+    }
+    await tx.query('UPDATE installations SET version=version+1,updated_at=clock_timestamp() WHERE id=$1',[id]);
+    const updated=await rowOf(tx,id);
+    await writeEvent(tx,updated,actor.id,'progress-photos',row.status,'Entregó el avance fotográfico.',
+      {progressRequestId:parsed.progressRequestId,photoIds});
+    await saveRequest(tx,actor.id,parsed.requestId,id,hash);
+    return {installation:dto(updated,actor),replayed:false};
+  });
+}
+
+export async function getInstallationPhoto(db:Database,auth:AuthSession,id:string,photoId:string) {
+  return db.transaction(async tx=>{
+    const actor=await requireCurrentActor(tx,auth,readers);
+    const row=await rowOf(tx,id);
+    checkOwner(actor,row);
+    await requirePhotoStorage(tx);
+    const photo=(await tx.query<{image:Uint8Array}>(
+      'SELECT image FROM installation_photos WHERE id=$1 AND installation_id=$2',[photoId,id])).rows[0];
+    if(!photo) throw new ApiError(404,'PHOTO_NOT_FOUND','No encontramos esta fotografía en la instalación.');
+    return Buffer.from(photo.image);
   });
 }
 
@@ -620,10 +739,10 @@ export async function syncInstallationAfterOrderEdit(tx:SqlConnection,actor:{id:
   if(old.status==='COMPLETED' && nextStatus==='INSTALLED' || old.status!=='COMPLETED' && old.production_ready) return;
   if(old.status==='POSTPONED') return;
   const now=await serverNow(tx);
-  const segments:Array<{workedById:string;elapsedSeconds:number}>=[];
+  const segments:Array<{workedById:string;elapsedSeconds:number;endedAt:string}>=[];
   for(const member of old.members) if(member.active_since) {
     const elapsedSeconds=Math.max(0,(now.getTime()-new Date(member.active_since).getTime())/1000);
-    segments.push({workedById:member.user_id,elapsedSeconds});
+    segments.push({workedById:member.user_id,elapsedSeconds,endedAt:now.toISOString()});
     await tx.query(`UPDATE installation_members SET status='PAUSED',active_since=NULL,work_seconds=work_seconds+$4
       WHERE installation_id=$1 AND cycle=$2 AND user_id=$3`,[old.id,old.cycle,member.user_id,elapsedSeconds]);
   }

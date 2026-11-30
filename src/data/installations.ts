@@ -26,6 +26,14 @@ export interface InstallationLocation {
   accuracy: number;
   capturedAt: string;
 }
+export type InstallationWorksite = Pick<InstallationLocation, 'latitude' | 'longitude'>;
+
+export function parseInstallationPin(text: string): InstallationWorksite {
+  const pair = /^\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*$/.exec(text);
+  if (pair && Math.abs(Number(pair[1])) <= 90 && Math.abs(Number(pair[2])) <= 180)
+    return { latitude: Number(pair[1]), longitude: Number(pair[2]) };
+  throw new Error('Pega las dos coordenadas del punto, separadas por coma. Ejemplo: 7.1193, -73.1227.');
+}
 
 export function installationDateTimeInput(value: string): string {
   const date = new Date(value);
@@ -46,20 +54,39 @@ export function installationScheduleIso(value: string): string {
 export function captureInstallationLocation(): Promise<InstallationLocation> {
   if (!window.isSecureContext) return Promise.reject(new Error('La ubicación requiere una conexión segura HTTPS.'));
   if (!navigator.geolocation) return Promise.reject(new Error('Este dispositivo no permite obtener la ubicación. Solicita una excepción a Administración.'));
-  return new Promise((resolve, reject) => navigator.geolocation.getCurrentPosition(position => {
-    const { latitude, longitude, accuracy } = position.coords;
-    if (![latitude, longitude, accuracy, position.timestamp].every(Number.isFinite)) {
-      reject(new Error('El dispositivo no entregó una ubicación válida. Inténtalo nuevamente.'));
-      return;
-    }
-    resolve({ latitude, longitude, accuracy, capturedAt: new Date(position.timestamp).toISOString() });
-  }, error => {
-    reject(new Error(error.code === 1
-      ? 'No se autorizó la ubicación. Actívala en los permisos del navegador o solicita una excepción a Administración.'
-      : error.code === 3
-        ? 'Se agotó el tiempo para obtener la ubicación. Inténtalo al aire libre o solicita una excepción a Administración.'
-        : 'No fue posible obtener la ubicación. Revisa el GPS o solicita una excepción a Administración.'));
-  }, { enableHighAccuracy: true, maximumAge: 0, timeout: 20_000 }));
+  return new Promise((resolve, reject) => {
+    let watch: number | undefined;
+    let finished = false;
+    let best: InstallationLocation | undefined;
+    const finish = (error?: string) => {
+      if (finished) return;
+      finished = true;
+      clearTimeout(timer);
+      if (watch !== undefined) navigator.geolocation.clearWatch(watch);
+      if (error) reject(new Error(error));
+      // Send even a coarse fix to the server: an exception must not discard a known distant point.
+      else if (best) resolve(best);
+      else reject(new Error('Se agotó el tiempo para obtener la ubicación. Inténtalo al aire libre o solicita una excepción a Administración.'));
+    };
+    // Some phones first yield a network estimate, then a more precise GPS fix.
+    const timer = setTimeout(() => finish(), 20_000);
+    watch = navigator.geolocation.watchPosition(position => {
+      const { latitude, longitude, accuracy } = position.coords;
+      if (![latitude, longitude, accuracy, position.timestamp].every(Number.isFinite) ||
+        Math.abs(latitude) > 90 || Math.abs(longitude) > 180 || accuracy < 0) {
+        finish('El dispositivo no entregó una ubicación válida. Inténtalo nuevamente.'); return;
+      }
+      const age = Date.now() - position.timestamp;
+      if (age > 30_000 || age < -10_000) return;
+      if (!best || accuracy <= best.accuracy) best = { latitude, longitude, accuracy, capturedAt: new Date(position.timestamp).toISOString() };
+      if (accuracy <= 20) finish();
+    }, error => {
+      if (error.code === 1) finish('No se autorizó la ubicación. Actívala en los permisos del navegador o solicita una excepción a Administración.');
+      else if (error.code === 3 || best) finish();
+      else finish('No fue posible obtener la ubicación. Revisa el GPS o solicita una excepción a Administración.');
+    }, { enableHighAccuracy: true, maximumAge: 0, timeout: 20_000 });
+    if (finished) navigator.geolocation.clearWatch(watch);
+  });
 }
 
 /** Re-encodes locally to JPEG, removing source metadata and bounding upload size. */
@@ -123,6 +150,7 @@ export interface Installation {
   description: string; status: InstallationStatus; personalStatus: InstallationPersonalStatus | null; installerId: string | null;
   installerName: string | null; version: number; scheduledStartAt: string;
   scheduledEndAt: string; address: string; contactName: string; contactPhone: string;
+  worksite: InstallationWorksite | null;
   instructions: string; startedAt: string | null; completedAt: string | null;
   result: string | null; checklist: { mounted: boolean; electrical: 'VERIFIED' | 'NOT_APPLICABLE' } | null;
   locationException: boolean; locationExceptionReason: string | null;
@@ -143,17 +171,21 @@ export interface InstallationList {
   performance?: ({ installerId: string; name: string } & InstallationMetrics)[];
 }
 export interface NewInstallation {
+  referenceImageBase64?: string;
   orderId: string; installerId?: string; installerIds?: string[]; teamId?: string;
   scheduledStartAt: string; scheduledEndAt: string;
-  address: string; contactName?: string; contactPhone?: string; instructions?: string;
+  address: string; worksite: InstallationWorksite; contactName?: string; contactPhone?: string; instructions?: string;
 }
+export const installationFeedbackCategories = ['Observación', 'Sugerencia', 'Queja', 'Reclamo'] as const;
+export type InstallationFeedbackCategory = typeof installationFeedbackCategories[number];
 export type InstallationAction =
+  | { action: 'request-progress'; note: string }
+  | { action: 'member-feedback'; category: InstallationFeedbackCategory; note: string }
   | { action: 'assign'; installerId?: string; installerIds?: string[]; teamId?: string; reason: string }
-  | { action: 'edit-details'; address: string; contactName: string; contactPhone: string; instructions: string; reason: string }
+  | { action: 'edit-details'; address: string; worksite: InstallationWorksite; contactName: string; contactPhone: string; instructions: string; reason: string }
   | { action: 'reschedule'; scheduledStartAt: string; scheduledEndAt: string; reason: string }
-  | { action: 'arrive' | 'checkout'; location?: InstallationLocation }
+  | { action: 'arrive' | 'resume' | 'checkout'; location?: InstallationLocation }
   | { action: 'pause'; kind: 'REST' | 'LUNCH'; note?: string }
-  | { action: 'resume' }
   | { action: 'postpone' | 'authorize-location-exception'; reason: string }
   | { action: 'complete'; location?: InstallationLocation; result: string; checklist: { mounted: true; electrical: 'VERIFIED' | 'NOT_APPLICABLE' }; photoId: string; absentMembersReason?: string }
   | { action: 'note'; note: string };
@@ -177,6 +209,11 @@ export function apiInstallationEvidence(id: string, version: number, imageBase64
 }
 export function apiInstallationTeams(): Promise<{ items: InstallationTeam[] }> {
   return request('/installations/teams');
+}
+export function apiInstallationProgressPhotos(id:string, version:number, progressRequestId:string, images:string[], requestId:string):Promise<{installation:Installation; replayed:boolean}> {
+  return request(`/installations/${encodeURIComponent(id)}/progress`, {
+    method:'POST', body:JSON.stringify({version,progressRequestId,images,requestId}),
+  });
 }
 export function apiCreateInstallationTeam(input: InstallationTeamInput, requestId: string): Promise<{ team: InstallationTeam; replayed: boolean }> {
   return request('/installations/teams', { method: 'POST', body: JSON.stringify({ ...input, requestId }) });

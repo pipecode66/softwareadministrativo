@@ -87,6 +87,10 @@
 
 75. Solicitud del 20/11: ampliar el cupo de 15 a 20 cuentas activas. Se aplica al crear y reactivar usuarios en servidor/adaptador local y al contador de Usuarios; las cuentas inactivas/eliminadas no ocupan cupo. El límite de integrantes de instalaciones/equipos se alinea con 20. No se agregan tipos de rol ni se modifican permisos. No requiere SQL; se publica en main. Es un ajuste menor de configuración, sin incremento de cambios significativos.
 
+76. Ampliación de Instalaciones del 30/11. Administración confirma el punto de la dirección en Maps. El servidor compara distancia y precisión en llegada, reanudación, salida y cierre. Radio inicial de 100 m, precisión ordinaria máxima de 50 m y antigüedad máxima de un minuto. Ante GPS ausente o impreciso continúa la excepción administrativa con motivo. Una lectura que ubica al trabajador claramente fuera del sitio se rechaza incluso con una excepción. Las instalaciones anteriores necesitan un punto confirmado antes de la próxima marcación.
+77. La programación admite una referencia visual opcional. Cada solicitud de avance tiene un montaje privado de una a seis fotos enviado por un integrante en sitio. Administración puede imprimir la ficha con las fotos desde Gestionar. Los integrantes distintos del líder pueden registrar comentarios de cierre después de su salida. Como criterio de privacidad, el contenido queda visible para su autor y Administración. El cierre del líder y la entrega de avances conservan sus propias evidencias.
+78. Los cortes de productividad usan fechas inclusivas de Bogotá. Administración consulta el total y el desglose por participante; cada instalador, su propio rendimiento. Se cuentan por separado OT con actividad, OT con cierre y visitas cerradas. El tiempo efectivo suma sólo los intervalos de cada trabajador que coinciden con el corte y la puntualidad se evalúa con el horario de la visita correspondiente.
+
 ## Decisiones sustituidas
 
 - La regla del 15/09 que sumaba retenciones al cobrable fue sustituida por la solicitud del 20/09 para nuevas FACT. Solo se conserva como LEGACY para datos previos.

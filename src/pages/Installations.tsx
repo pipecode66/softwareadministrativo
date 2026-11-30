@@ -4,15 +4,19 @@ import { ArrowRight, CalendarClock, Camera, CheckCircle2, ClipboardCheck, Clock3
 import { Button, Card, CardHeader, DataTable, EmptyState, Field, KpiCard, Modal, PageHeader, Pagination, SearchInput } from '../components/ui';
 import { useApp } from '../data/AppContext';
 import { ApiRequestError } from '../data/api';
+import { InstallationProgressPhotos } from './InstallationProgressPhotos';
 import {
   apiCreateInstallation, apiCreateInstallationTeam, apiInstallation, apiInstallationAction, apiInstallationEvidence,
-  apiInstallationPhoto, apiInstallations, apiInstallationTeams, apiUpdateInstallationTeam, captureInstallationLocation, installationDateTimeInput,
+  apiInstallationPhoto, apiInstallationProgressPhotos, apiInstallations, apiInstallationTeams, apiUpdateInstallationTeam, captureInstallationLocation, installationDateTimeInput,
+  installationFeedbackCategories, parseInstallationPin, type InstallationFeedbackCategory,
   installationScheduleIso, installationDurationText, INSTALLATION_STATUS_LABELS, INSTALLATION_PERSONAL_STATUS_LABELS, prepareInstallationPhoto,
   type Installation, type InstallationAction, type InstallationEvent, type InstallationList,
   type InstallationFilterStatus, type InstallationLocation, type InstallationMetrics, type InstallationPersonalStatus, type InstallationStatus, type InstallationTeam, type NewInstallation,
 } from '../data/installations';
-import { formatDate, formatNumber, initials, isAdmin, isInstallationAdmin, ROLE_LABELS } from '../domain/utils';
+import { formatDate, formatNumber, isAdmin, isInstallationAdmin, ROLE_LABELS } from '../domain/utils';
+import { InstallationAnalytics } from '../components/InstallationAnalytics';
 import type { Role } from '../domain/types';
+import { InstallationPrintButton } from './InstallationPrint';
 import './installations.css';
 
 const statuses = Object.keys(INSTALLATION_STATUS_LABELS) as InstallationStatus[];
@@ -63,16 +67,6 @@ function ConnectionStatus({ online, updatedAt }: { online: boolean; updatedAt: s
   return <div className={`installation-connection ${online ? '' : 'installation-offline'}`} role="status">
     {online ? <Wifi size={15} /> : <WifiOff size={15} />}
     <span>{online ? updatedAt ? `Última consulta: ${formatDate(updatedAt, true)}` : 'Consultando el servidor…' : 'Sin conexión: los cambios no se envían automáticamente. Reintenta cuando vuelva la señal.'}</span>
-  </div>;
-}
-function Performance({ metrics, name }: { metrics: InstallationMetrics; name?: string }) {
-  const percentage = metrics.scheduledCompleted > 0 ? Math.round(metrics.onTime / metrics.scheduledCompleted * 100) : null;
-  return <div className="installation-performance">
-    {name && <div className="installation-person"><span className="avatar">{initials(name)}</span><strong>{name}</strong></div>}
-    <dl className="installation-performance-values"><div><dt>Finalizadas este mes</dt><dd>{metrics.completedThisMonth}</dd></div><div><dt>A tiempo este mes</dt><dd>{percentage === null ? '—' : `${percentage} %`}</dd></div><div><dt>En curso / pausa ahora</dt><dd>{metrics.inProgress}</dd></div></dl>
-    <div className="installation-progress" role="img" aria-label={percentage === null ? 'Sin instalaciones finalizadas este mes para calcular puntualidad' : `${metrics.onTime} de ${metrics.scheduledCompleted} instalaciones terminadas a tiempo`}><span style={{ width: `${percentage ?? 0}%` }} /></div>
-    <p className="muted">{percentage === null ? 'Sin finalizadas este mes para calcular puntualidad.' : `${metrics.onTime} de ${metrics.scheduledCompleted} finalizadas este mes dentro del horario programado.`}</p>
-    <p className="muted">Aplazadas actualmente: {metrics.postponed}. Tiempo activo acumulado: {durationText(metrics.netWorkMinutes)}, sin contar descansos ni almuerzo.</p>
   </div>;
 }
 
@@ -155,7 +149,7 @@ function ConnectedInstallations() {
     <ConnectionStatus online={online} updatedAt={updatedAt} />
     {error && <div className="form-alert" role="alert">{error}{result && ' Los datos visibles corresponden a la última consulta confirmada.'}<Button variant="ghost" onClick={() => setRevision(value => value + 1)}>Volver a consultar</Button></div>}
     {admin && teamError && <p className="form-alert" role="alert">No pudimos actualizar los equipos: {teamError}</p>}
-    {admin ? <div className="grid-4 installation-kpis"><KpiCard label="Disponibles para programar" value={result ? available.length : '…'} icon={ClipboardCheck} tone="orange" /><KpiCard label="En ejecución / pausa ahora" value={metric('inProgress')} icon={UsersRound} tone="blue" /><KpiCard label="Finalizadas este mes" value={metric('completedThisMonth')} icon={CheckCircle2} tone="green" /><KpiCard label="Aplazadas actualmente" value={metric('postponed')} icon={CalendarClock} tone="amber" /></div> : metrics && <Card className="installation-personal-performance"><CardHeader title="Mi rendimiento" description="Finalizadas y puntualidad: mes actual. En curso y aplazadas: estado actual. Tiempo: acumulado histórico." action={<ShieldCheck size={22} />} /><Performance metrics={metrics} /></Card>}
+    {admin ? <div className="grid-4 installation-kpis"><KpiCard label="Disponibles para programar" value={result ? available.length : '…'} icon={ClipboardCheck} tone="orange" /><KpiCard label="En ejecución / pausa ahora" value={metric('inProgress')} icon={UsersRound} tone="blue" /><KpiCard label="Finalizadas este mes" value={metric('completedThisMonth')} icon={CheckCircle2} tone="green" /><KpiCard label="Aplazadas actualmente" value={metric('postponed')} icon={CalendarClock} tone="amber" /></div> : <InstallationAnalytics admin={false} revision={revision} />}
     <div className="installation-main-layout"><Card className="installation-list-card">
       <CardHeader title={admin ? 'Asignación y control operativo' : 'Mi hoja de trabajo'} description={admin ? 'La instalación mantiene su vínculo con el cliente y la OT, sin duplicar ventas.' : 'Solo aparecen los trabajos asignados a tu cuenta.'} />
       <div className="installation-filters"><SearchInput value={query} onChange={value => updateParams({ q: value })} label="Buscar instalaciones" placeholder="Buscar OT, cliente o trabajo…" />{admin && <><Field label="Estado" htmlFor="installation-state-filter"><select id="installation-state-filter" className="select" value={status || ''} onChange={event => updateParams({ status: event.target.value })}><option value="">Todos los estados</option>{statuses.map(value => <option key={value} value={value}>{INSTALLATION_STATUS_LABELS[value]}</option>)}</select></Field><Field label="Responsable" htmlFor="installation-installer-filter"><select id="installation-installer-filter" className="select" value={installerId || ''} onChange={event => updateParams({ installer: event.target.value })}><option value="">Todos los instaladores</option>{result?.installers?.map(installer => <option key={installer.id} value={installer.id}>{installer.name}</option>)}</select></Field></>}</div>
@@ -167,10 +161,10 @@ function ConnectedInstallations() {
         { key: 'status', label: admin ? 'Estado' : 'Mi estado / Trabajo', render: item => <div className="stack"><InstallationState installation={item} admin={admin} />{!item.productionReady && item.status !== 'COMPLETED' && <span className="installation-blocked">Producción pendiente</span>}</div> },
         { key: 'actions', label: 'Acciones', render: openButton },
       ]} renderCard={item => <div className={`installation-job-card installation-job-${item.status.toLowerCase()}`}><div className="installation-card-heading"><span className="installation-ot">{otCode(item.orderNumber)}</span><InstallationState installation={item} admin={admin} /></div><div className="installation-card-client"><h3>{item.clientName}</h3><p>{item.description}</p></div><div className="installation-card-facts"><p><MapPin size={16} />{item.address}</p><p><CalendarClock size={16} />{formatDate(item.scheduledStartAt, true)}</p>{admin && <p><UserRound size={16} />{item.installerName || 'Sin asignar'}</p>}</div>{!item.productionReady && item.status !== 'COMPLETED' && <p className="installation-blocked">La OT volvió a producción. No se puede iniciar ni cerrar aún.</p>}{openButton(item)}</div>} /><Pagination page={page} pageSize={pageSize} total={result.total} onChange={value => updateParams({ page: String(value) }, false)} /></> : <EmptyState title={error ? 'No pudimos consultar las instalaciones' : 'No hay instalaciones en esta vista'} description={admin ? available.length ? 'Hay órdenes listas: utiliza Nueva instalación para programarlas.' : 'Aquí aparecerán los trabajos que requieren instalación cuando terminen producción.' : 'Administración debe asignarte una instalación. También puedes revisar los otros estados.'} action={(query || status || installerId) ? <Button variant="secondary" onClick={() => updateParams({ q: '', status: '', installer: '' })}>Quitar filtros</Button> : undefined} />}
-    </Card>{admin && <aside className="installation-side-panel"><Card><CardHeader title="Rendimiento de instaladores" description="Finalizadas y puntualidad: mes actual. Estados: actuales. Tiempo: acumulado histórico." />{result?.performance?.length ? <div className="installation-performance-list">{result.performance.map(person => <Performance key={person.installerId} metrics={person} name={person.name} />)}</div> : <p className="muted">{loading ? 'Consultando responsables…' : 'No hay instaladores activos registrados.'}</p>}</Card><div className="installation-integrity"><ShieldCheck size={23} /><div><strong>Producción verificada</strong><p>Solo las OT que requieren instalación y terminaron sus actividades pueden programarse.</p></div></div></aside>}</div>
+    </Card>{admin && <aside className="installation-side-panel"><InstallationAnalytics admin revision={revision} /><div className="installation-integrity"><ShieldCheck size={23} /><div><strong>Producción verificada</strong><p>Solo las OT que requieren instalación y terminaron sus actividades pueden programarse.</p></div></div></aside>}</div>
     {creating && admin && result && <CreateInstallationModal available={available} installers={result.installers || []} teams={teams} onClose={() => setCreating(false)} onCreated={installation => { setCreating(false); setRevision(value => value + 1); openInstallation(installation.id); }} />}
     {managingTeams && admin && <InstallationTeamsModal teams={teams} installers={result?.installers || []} onClose={() => setManagingTeams(false)} onSaved={() => setRevision(value => value + 1)} />}
-    {detailId && <InstallationDetails key={`${user?.id}:${detailId}`} id={detailId} admin={admin} installers={result?.installers || []} teams={teams} onClose={closeInstallation} onChanged={() => setRevision(value => value + 1)} />}
+    {detailId && <InstallationDetails key={`${user?.id}:${detailId}`} id={detailId} listedVersion={result?.items.find(item => item.id === detailId)?.version} admin={admin} installers={result?.installers || []} teams={teams} onClose={closeInstallation} onChanged={() => setRevision(value => value + 1)} />}
   </div>;
 }
 
@@ -251,13 +245,26 @@ function InstallationTeamsModal({ teams, installers, onClose, onSaved }: { teams
   </div></Modal>;
 }
 
+const mapsUrl = (place: string) => `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(place)}`;
+function WorksiteField({ address, pin, onChange, disabled, prefix }: { address: string; pin: string; onChange: (value: string) => void; disabled: boolean; prefix: string }) {
+  return <div className="stack">
+    {address.trim() && <a href={mapsUrl(address.trim())} target="_blank" rel="noopener noreferrer">Buscar la dirección en Maps ↗</a>}
+    <Field label="Coordenadas del punto de trabajo" htmlFor={`${prefix}-pin`} hint="En Maps, mantén pulsado el sitio exacto o haz clic derecho sobre él y copia sus coordenadas. El margen de trabajo es de 100 m.">
+      <input id={`${prefix}-pin`} className="input" placeholder="7.1193, -73.1227" value={pin} onChange={event => onChange(event.target.value)} required disabled={disabled} maxLength={80} />
+    </Field>
+    {pin.trim() && <a href={mapsUrl(pin.trim())} target="_blank" rel="noopener noreferrer">Verificar el punto en Maps ↗</a>}
+  </div>;
+}
+
 function CreateInstallationModal({ available, installers, teams, onClose, onCreated }: { available: NonNullable<InstallationList['availableOrders']>; installers: NonNullable<InstallationList['installers']>; teams: InstallationTeam[]; onClose: () => void; onCreated: (installation: Installation) => void }) {
   const { toast } = useApp();
   const [orderId, setOrderId] = useState(available[0]?.id || '');
+  const [referenceFile, setReferenceFile] = useState<File | null>(null);
   const [assignment, setAssignment] = useState<AssignmentDraft>(emptyAssignment);
   const [start, setStart] = useState('');
   const [end, setEnd] = useState('');
   const [address, setAddress] = useState('');
+  const [pin, setPin] = useState('');
   const [contactName, setContactName] = useState('');
   const [contactPhone, setContactPhone] = useState('');
   const [instructions, setInstructions] = useState('');
@@ -270,8 +277,9 @@ function CreateInstallationModal({ available, installers, teams, onClose, onCrea
     setError(''); setSaving(true);
     try {
       if (!orderId || !address.trim()) throw new Error('Selecciona la OT e indica la dirección de instalación.');
-      const input: NewInstallation = { orderId, ...assignmentFields(assignment, teams, true), scheduledStartAt: installationScheduleIso(start), scheduledEndAt: installationScheduleIso(end), address: address.trim(), contactName: contactName.trim(), contactPhone: contactPhone.trim(), instructions: instructions.trim() };
+      const input: NewInstallation = { orderId, ...assignmentFields(assignment, teams, true), scheduledStartAt: installationScheduleIso(start), scheduledEndAt: installationScheduleIso(end), address: address.trim(), worksite: parseInstallationPin(pin), contactName: contactName.trim(), contactPhone: contactPhone.trim(), instructions: instructions.trim() };
       if (input.scheduledEndAt <= input.scheduledStartAt) throw new Error('La finalización programada debe ser posterior al inicio.');
+      if (referenceFile) input.referenceImageBase64 = (await prepareInstallationPhoto(referenceFile)).dataUrl.split(',')[1];
       const fingerprint = JSON.stringify(input);
       if (requestRef.current?.fingerprint !== fingerprint) requestRef.current = { fingerprint, id: crypto.randomUUID() };
       const saved = await apiCreateInstallation(input, requestRef.current.id);
@@ -284,9 +292,13 @@ function CreateInstallationModal({ available, installers, teams, onClose, onCrea
     <Field label="OT lista para instalar" htmlFor="installation-order"><select id="installation-order" className="select" required value={orderId} onChange={event => setOrderId(event.target.value)} disabled={saving}><option value="">Selecciona una OT</option>{available.map(order => <option key={order.id} value={order.id}>{otCode(order.number)} · {order.clientName} · {order.description}</option>)}</select></Field>
     <AssignmentFields value={assignment} onChange={setAssignment} installers={installers} teams={teams} disabled={saving} prefix="installation-create" allowPending />
     <ScheduleFields start={start} end={end} setStart={setStart} setEnd={setEnd} disabled={saving} prefix="installation-create" />
-    <Field label="Dirección de instalación" htmlFor="installation-create-address"><input id="installation-create-address" className="input" required maxLength={1000} value={address} onChange={event => setAddress(event.target.value)} disabled={saving} placeholder="Dirección completa y ciudad" /></Field>
+    <Field label="Dirección de instalación" htmlFor="installation-create-address"><input id="installation-create-address" className="input" required maxLength={1000} value={address} onChange={event => { setAddress(event.target.value); setPin(''); }} disabled={saving} placeholder="Dirección completa y ciudad" /></Field>
+    <WorksiteField prefix="installation-create" address={address} pin={pin} onChange={setPin} disabled={saving} />
     <div className="form-grid"><Field label="Persona de contacto" htmlFor="installation-contact"><input id="installation-contact" className="input" maxLength={120} value={contactName} onChange={event => setContactName(event.target.value)} disabled={saving} /></Field><Field label="Teléfono de contacto" htmlFor="installation-contact-phone"><input id="installation-contact-phone" className="input" type="tel" maxLength={80} value={contactPhone} onChange={event => setContactPhone(event.target.value)} disabled={saving} /></Field></div>
     <Field label="Indicaciones de instalación" htmlFor="installation-create-instructions" hint="Acceso, ubicación del montaje, punto de anclaje y recomendaciones para el instalador."><textarea id="installation-create-instructions" className="textarea" rows={3} maxLength={4000} value={instructions} onChange={event => setInstructions(event.target.value)} disabled={saving} /></Field>
+    <Field label="Imagen de referencia (opcional)" htmlFor="installation-reference" hint="El equipo asignado podrá consultar cómo debe quedar el montaje.">
+      <input id="installation-reference" type="file" className="input" accept="image/*" disabled={saving} onChange={event => setReferenceFile(event.target.files?.[0] || null)} />
+    </Field>
     {error && <p className="form-alert" role="alert">{error}</p>}<div className="modal-actions"><Button variant="secondary" onClick={onClose} disabled={saving}>Cancelar</Button><Button type="submit" disabled={saving}>{saving ? 'Guardando…' : 'Programar instalación'}</Button></div>
   </form></Modal>;
 }
@@ -295,8 +307,8 @@ function ScheduleFields({ start, end, setStart, setEnd, disabled, prefix }: { st
   return <div className="installation-schedule-fields"><p>Fecha y hora de Colombia (Bogotá)</p><div className="form-grid"><Field label="Inicio programado" htmlFor={`${prefix}-start`}><input id={`${prefix}-start`} className="input" type="datetime-local" required value={start} onChange={event => setStart(event.target.value)} disabled={disabled} /></Field><Field label="Finalización programada" htmlFor={`${prefix}-end`}><input id={`${prefix}-end`} className="input" type="datetime-local" required min={start || undefined} value={end} onChange={event => setEnd(event.target.value)} disabled={disabled} /></Field></div></div>;
 }
 
-type DetailMode = 'assign' | 'reschedule' | 'postpone' | 'exception' | 'note' | 'complete' | 'edit-details' | null;
-function InstallationDetails({ id, admin, installers, teams, onClose, onChanged }: { id: string; admin: boolean; installers: NonNullable<InstallationList['installers']>; teams: InstallationTeam[]; onClose: () => void; onChanged: () => void }) {
+type DetailMode = 'assign' | 'reschedule' | 'postpone' | 'exception' | 'note' | 'complete' | 'edit-details' | 'feedback' | null;
+function InstallationDetails({ id, listedVersion, admin, installers, teams, onClose, onChanged }: { id: string; listedVersion?:number; admin: boolean; installers: NonNullable<InstallationList['installers']>; teams: InstallationTeam[]; onClose: () => void; onChanged: () => void }) {
   const { toast, user } = useApp();
   const online = useConnectivity();
   const [installation, setInstallation] = useState<Installation | null>(null);
@@ -309,6 +321,7 @@ function InstallationDetails({ id, admin, installers, teams, onClose, onChanged 
   const [assignment, setAssignment] = useState<AssignmentDraft>(emptyAssignment);
   const [reason, setReason] = useState('');
   const [note, setNote] = useState('');
+  const [feedbackCategory, setFeedbackCategory] = useState<InstallationFeedbackCategory>('Observación');
   const [start, setStart] = useState('');
   const [end, setEnd] = useState('');
   const [result, setResult] = useState('');
@@ -316,6 +329,7 @@ function InstallationDetails({ id, admin, installers, teams, onClose, onChanged 
   const [electrical, setElectrical] = useState<'' | 'VERIFIED' | 'NOT_APPLICABLE'>('');
   const [absentMembersReason, setAbsentMembersReason] = useState('');
   const [address, setAddress] = useState('');
+  const [pin, setPin] = useState('');
   const [contactName, setContactName] = useState('');
   const [contactPhone, setContactPhone] = useState('');
   const [instructions, setInstructions] = useState('');
@@ -324,7 +338,7 @@ function InstallationDetails({ id, admin, installers, teams, onClose, onChanged 
   const [photo, setPhoto] = useState<{ evidenceId: string; blob: Blob } | null>(null);
   const formVersionRef = useRef<number | null>(null);
   const requestRef = useRef<{ fingerprint: string; id: string } | null>(null);
-  const locationRetryRef = useRef<{ action: 'arrive' | 'checkout' | 'complete'; version: number; location?: InstallationLocation } | null>(null);
+  const locationRetryRef = useRef<{ action: 'arrive' | 'resume' | 'checkout' | 'complete'; version: number; location?: InstallationLocation } | null>(null);
   const ambiguousWriteRef = useRef(false);
   useEffect(() => {
     let active = true;
@@ -336,6 +350,17 @@ function InstallationDetails({ id, admin, installers, teams, onClose, onChanged 
     }).catch(cause => { if (active) setError(errorText(cause)); }).finally(() => { if (active) setLoading(false); });
     return () => { active = false; };
   }, [id]);
+  // An open job receives new requests and photo replies when the inbox refreshes.
+  // Keep the original version while someone is editing or retrying an uncertain write.
+  const currentVersion = installation?.version;
+  useEffect(() => {
+    if (!currentVersion || !listedVersion || listedVersion <= currentVersion || busy || mode || conflict || ambiguousWriteRef.current) return;
+    let active = true;
+    void apiInstallation(id).then(next => {
+      if (active) { setInstallation(next.installation); setEvents(next.events); setError(''); }
+    }).catch(cause => { if (active) setError(errorText(cause)); });
+    return () => { active = false; };
+  }, [id, listedVersion, currentVersion, busy, mode, conflict]);
   useEffect(() => {
     if (!photo || photo.evidenceId !== installation?.evidence?.id) { setPhotoUrl(''); return; }
     // A Blob survives page memory; its URL must be recreated after resuming.
@@ -368,28 +393,29 @@ function InstallationDetails({ id, admin, installers, teams, onClose, onChanged 
     catch { setError('El cambio quedó guardado, pero no pudimos actualizar el historial. Vuelve a consultar la instalación.'); }
   }
   async function sendAction(input: InstallationAction, message: string) {
-    if (!installation || busy || conflict) return;
+    if (!installation || busy || conflict) return false;
     setBusy(input.action); setError('');
     try {
       const version = formVersionRef.current ?? installation.version;
       const saved = await apiInstallationAction(id, version, input, stableRequest({ id, version, ...input }));
       await acceptSaved(saved.installation, message);
-    } catch (cause) { reportError(cause); }
+      return true;
+    } catch (cause) { reportError(cause); return false; }
     finally { setBusy(''); }
   }
-  async function captureFor(action: 'arrive' | 'checkout' | 'complete', item: Installation) {
-    if (item.locationException) return undefined;
+  async function captureFor(action: 'arrive' | 'resume' | 'checkout' | 'complete', item: Installation) {
+    if (!item.worksite) throw new Error('Administración debe confirmar el punto de esta dirección en Corregir datos de instalación.');
     const previous = locationRetryRef.current;
     // An ambiguous network failure retries the exact request, even if its fix aged:
     // the server checks idempotency before freshness and can confirm the first write.
-    if (previous?.action === action && previous.version === item.version && previous.location &&
-      (ambiguousWriteRef.current || Date.now() - new Date(previous.location.capturedAt).getTime() < 4 * 60_000)) return previous.location;
-    const location = await captureInstallationLocation();
-    if (location.accuracy > 250) throw new Error(`La ubicación tiene una precisión de ${Math.round(location.accuracy)} m. Se requieren 250 m o menos. Activa la ubicación precisa o solicita una excepción a Administración.`);
+    if (previous?.action === action && previous.version === item.version && ambiguousWriteRef.current) return previous.location;
+    let location: InstallationLocation | undefined;
+    try { location = await captureInstallationLocation(); }
+    catch (cause) { if (!item.locationException) throw cause; }
     locationRetryRef.current = { action, version: item.version, location };
     return location;
   }
-  async function recordLocationAction(action: 'arrive' | 'checkout') {
+  async function recordLocationAction(action: 'arrive' | 'resume' | 'checkout') {
     if (!installation || busy || conflict) return;
     setBusy(action); setError('');
     try {
@@ -397,7 +423,8 @@ function InstallationDetails({ id, admin, installers, teams, onClose, onChanged 
       const location = await captureFor(action, { ...installation, version });
       const input: InstallationAction = { action, ...(location ? { location } : {}) };
       const saved = await apiInstallationAction(id, version, input, stableRequest({ id, version, ...input }));
-      await acceptSaved(saved.installation, action === 'arrive' ? 'Tu llegada quedó registrada. Tu tiempo de trabajo está en curso.' : 'Tu salida quedó registrada. La instalación conserva el avance de los demás integrantes.');
+      const messages = { arrive: 'Tu llegada quedó registrada. Tu tiempo de trabajo está en curso.', resume: 'Tu trabajo se reanudó.', checkout: 'Tu salida quedó registrada. La instalación conserva el avance de los demás integrantes.' };
+      await acceptSaved(saved.installation, messages[action]);
     } catch (cause) { reportError(cause); }
     finally { setBusy(''); }
   }
@@ -455,6 +482,11 @@ function InstallationDetails({ id, admin, installers, teams, onClose, onChanged 
       finally { setBusy(''); }
       return;
     }
+    if (mode === 'feedback') {
+      if (!note.trim()) { setError('Escribe tu comentario.'); return; }
+      await sendAction({ action: 'member-feedback', category: feedbackCategory, note: note.trim() }, 'Tu comentario de cierre quedó registrado.');
+      return;
+    }
     if (mode === 'note') { if (!note.trim()) { setError('Escribe una observación.'); return; } await sendAction({ action: 'note', note: note.trim() }, 'Observación guardada.'); return; }
     if (!reason.trim()) { setError('Escribe el motivo del cambio.'); return; }
     if (mode === 'assign') {
@@ -462,7 +494,10 @@ function InstallationDetails({ id, admin, installers, teams, onClose, onChanged 
       catch (cause) { reportError(cause); }
     } else if (mode === 'postpone') await sendAction({ action: 'postpone', reason: reason.trim() }, 'Instalación aplazada. Se detuvo el tiempo activo.');
     else if (mode === 'exception') await sendAction({ action: 'authorize-location-exception', reason: reason.trim() }, 'Excepción de ubicación autorizada y registrada.');
-    else if (mode === 'edit-details') await sendAction({ action: 'edit-details', address: address.trim(), contactName: contactName.trim(), contactPhone: contactPhone.trim(), instructions: instructions.trim(), reason: reason.trim() }, 'Datos de instalación actualizados. El cambio quedó en el historial.');
+    else if (mode === 'edit-details') {
+      try { await sendAction({ action: 'edit-details', address: address.trim(), worksite: parseInstallationPin(pin), contactName: contactName.trim(), contactPhone: contactPhone.trim(), instructions: instructions.trim(), reason: reason.trim() }, 'Datos de instalación actualizados. El cambio quedó en el historial.'); }
+      catch (cause) { reportError(cause); }
+    }
     else if (mode === 'reschedule') {
       try {
         const scheduledStartAt = installationScheduleIso(start), scheduledEndAt = installationScheduleIso(end);
@@ -471,11 +506,26 @@ function InstallationDetails({ id, admin, installers, teams, onClose, onChanged 
       } catch (cause) { reportError(cause); }
     }
   }
+  async function sendProgressPhotos(progressRequestId:string, files:File[]) {
+    if (!installation || busy || conflict) return false;
+    setBusy('progress-photos'); setError('');
+    try {
+      const images:string[] = [];
+      for (const file of files) images.push((await prepareInstallationPhoto(file)).dataUrl.split(',')[1]);
+      const version = installation.version;
+      const saved = await apiInstallationProgressPhotos(id,version,progressRequestId,images,
+        stableRequest({id,version,progressRequestId,images}));
+      await acceptSaved(saved.installation, 'Avance fotográfico guardado.');
+      return true;
+    } catch (cause) { reportError(cause); return false; }
+    finally { setBusy(''); }
+  }
   function openMode(next: DetailMode) {
     setMode(next); setError('');
+    if (next === 'feedback' || next === 'note') { setNote(''); setFeedbackCategory('Observación'); }
     formVersionRef.current = installation?.version ?? null;
     requestRef.current = null; locationRetryRef.current = null; ambiguousWriteRef.current = false;
-    if (next === 'edit-details' && installation) { setAddress(installation.address); setContactName(installation.contactName); setContactPhone(installation.contactPhone); setInstructions(installation.instructions); }
+    if (next === 'edit-details' && installation) { setAddress(installation.address); setPin(installation.worksite ? `${installation.worksite.latitude}, ${installation.worksite.longitude}` : ''); setContactName(installation.contactName); setContactPhone(installation.contactPhone); setInstructions(installation.instructions); }
     if (next === 'reschedule' && installation) { setStart(installationDateTimeInput(installation.scheduledStartAt)); setEnd(installationDateTimeInput(installation.scheduledEndAt)); }
     if (next === 'assign' && installation) {
       const installerIds = installation.members?.map(member => member.userId) || (installation.installerId ? [installation.installerId] : []);
@@ -491,19 +541,23 @@ function InstallationDetails({ id, admin, installers, teams, onClose, onChanged 
   const ownStatus = myMembership?.status;
   const activeOthers = installation?.members?.filter(member => member.userId !== user?.id && ['IN_PROGRESS', 'PAUSED'].includes(member.status)) || [];
   const absentMembers = installation?.members?.filter(member => !member.arrivedAt) || [];
-  const modeTitle = { assign: 'Asignar responsable', reschedule: 'Reprogramar instalación', postpone: 'Aplazar instalación', exception: 'Autorizar excepción de ubicación', note: 'Añadir observación', complete: 'Protocolo de cierre', 'edit-details': 'Corregir datos de instalación' };
+  const canLeaveFeedback = !admin && !lead && Boolean(myMembership?.arrivedAt && myMembership.checkedOutAt);
+  const modeTitle = { assign: 'Asignar responsable', reschedule: 'Reprogramar instalación', postpone: 'Aplazar instalación', exception: 'Autorizar excepción de ubicación', note: 'Añadir observación', complete: 'Protocolo de cierre', 'edit-details': 'Corregir datos de instalación', feedback: 'Comentario de cierre' };
   return <Modal open onClose={() => { if (!busy) onClose(); }} title={installation ? `${otCode(installation.orderNumber)} · Instalación` : 'Detalle de instalación'}>
     <div className="stack installation-detail" data-testid="installation-detail" aria-busy={Boolean(busy) || loading}>
       {loading ? <p role="status">Consultando la instalación…</p> : installation && <>
         <div className="installation-detail-heading"><InstallationState installation={installation} admin={admin} /><span className="installation-version">Versión {installation.version} · Actualizada {formatDate(installation.updatedAt, true)}</span></div>
+        {admin && <InstallationPrintButton installationId={id} />}
         <div className="installation-detail-client"><h3>{installation.clientName}</h3><p>{installation.description}</p>{isAdmin(user?.role) && <Link className="link" to={`/orders/${installation.orderId}`}>Abrir OT completa<ArrowRight size={14} /></Link>}</div>
         {Boolean(installation.products?.length) && <section className="installation-members"><h4><ClipboardCheck size={18} />Trabajos de la OT</h4><ul>{installation.products.map(product => <li key={product.id}><strong>{product.description}</strong><p>Cantidad: {formatNumber(product.quantity)}</p>{product.materials.map(material => <p key={material.id}>{material.material}: {measureText(material.length)} m × {measureText(material.width)} m · {measureText(material.areaM2)} m²</p>)}</li>)}</ul></section>}
         {!installation.productionReady && !finished && <p className="form-alert" role="alert">La OT tiene producción pendiente. No se puede avanzar la instalación hasta que termine.</p>}
         <dl className="installation-detail-facts"><div><dt>Responsable principal</dt><dd>{installation.installerName || 'Sin asignar'}</dd></div><div><dt>Inicio programado</dt><dd>{formatDate(installation.scheduledStartAt, true)}</dd></div><div><dt>Finalización programada</dt><dd>{formatDate(installation.scheduledEndAt, true)}</dd></div><div><dt>Tiempo activo registrado</dt><dd>{durationText(installation.netWorkMinutes)}</dd></div>{installation.startedAt && <div><dt>Primera llegada</dt><dd>{formatDate(installation.startedAt, true)}</dd></div>}{installation.completedAt && <div><dt>Finalización</dt><dd>{formatDate(installation.completedAt, true)}</dd></div>}</dl>
         {Boolean(installation.members?.length) && <section className="installation-members"><h4><UsersRound size={18} />{installation.teamName || 'Integrantes de la instalación'}</h4><p className="muted">Cada persona registra su llegada, pausas y salida. El responsable principal coordina y completa el cierre.</p><ul>{installation.members.map(member => <li key={member.userId}><div className="installation-member-heading"><strong>{member.name}{member.userId === user?.id ? ' (tú)' : ''}</strong>{member.isLead && <span className="badge badge-blue">Responsable principal</span>}</div><span className={`badge badge-${member.status === 'CHECKED_OUT' ? 'green' : member.status === 'PAUSED' ? 'amber' : 'slate'}`}>{({ ASSIGNED: 'Sin llegada', IN_PROGRESS: 'Trabajando', PAUSED: 'En pausa', CHECKED_OUT: 'Salida registrada' })[member.status]}</span><p>Llegada: {formatDate(member.arrivedAt || undefined, true)} · Salida: {formatDate(member.checkedOutAt || undefined, true)}</p><p>Tiempo activo: {durationText(member.netWorkMinutes)}</p></li>)}</ul></section>}
-        <section className="installation-address"><div><MapPin size={19} /><div><strong>{installation.address}</strong>{(installation.contactName || installation.contactPhone) && <p>{installation.contactName}{installation.contactName && installation.contactPhone ? ' · ' : ''}{installation.contactPhone}</p>}</div></div><a href={`https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(installation.address)}`} className="btn btn-secondary" target="_blank" rel="noreferrer noopener"><Navigation size={16} />Abrir Maps</a></section>
+        <section className="installation-address"><div><MapPin size={19} /><div><strong>{installation.address}</strong>{(installation.contactName || installation.contactPhone) && <p>{installation.contactName}{installation.contactName && installation.contactPhone ? ' · ' : ''}{installation.contactPhone}</p>}{!installation.worksite && !finished && <p>Punto de trabajo pendiente. Administración puede fijarlo en Corregir datos de instalación.</p>}</div></div><a href={mapsUrl(installation.worksite ? `${installation.worksite.latitude},${installation.worksite.longitude}` : installation.address)} className="btn btn-secondary" target="_blank" rel="noreferrer noopener"><Navigation size={16} />Abrir Maps</a></section>
         {installation.instructions && <section className="installation-text-block"><h4>Indicaciones para el trabajo</h4><p>{installation.instructions}</p></section>}
-        {installation.locationException ? <p className="notice notice-warning"><ShieldCheck size={16} />Excepción de ubicación autorizada por Administración: {installation.locationExceptionReason}</p> : !admin && !finished && <p className="installation-privacy"><MapPin size={16} />Al registrar llegada, salida y finalización se solicita tu ubicación y precisión. No hay seguimiento continuo. La hora queda registrada por el servidor.</p>}
+        <InstallationProgressPhotos installation={installation} events={events} admin={admin} disabled={disabled || Boolean(mode)}
+          requestProgress={note => sendAction({action:'request-progress',note},'Avance solicitado al equipo.')} sendPhotos={sendProgressPhotos} />
+        {installation.locationException ? <p className="notice notice-warning"><ShieldCheck size={16} />Excepción de ubicación autorizada por Administración: {installation.locationExceptionReason}</p> : !admin && !finished && <p className="installation-privacy"><MapPin size={16} />Al llegar, reanudar, salir o finalizar, el celular comprueba tu ubicación dentro de los 100 m del punto de trabajo. La hora la registra el servidor.</p>}
         {finished && <section className="installation-result"><h4><CheckCircle2 size={18} />Resultado de la instalación</h4><p>{installation.result}</p><p className="muted">Montaje verificado · {installation.checklist?.electrical === 'NOT_APPLICABLE' ? 'Conexión eléctrica: no aplica' : 'Conexión eléctrica verificada'}</p></section>}
         {installation.evidence && <section className="installation-photo-section"><div className="installation-photo-label"><span><Camera size={17} />Evidencia guardada · {formatDate(installation.evidence.createdAt, true)}</span><Button variant="secondary" disabled={Boolean(busy)} onClick={() => void viewPhoto()}>{busy === 'view-photo' ? 'Cargando…' : photoUrl ? 'Volver a cargar fotografía' : 'Ver fotografía'}</Button></div>{photoUrl && <img className="installation-evidence-image" src={photoUrl} alt={`Evidencia de instalación de ${otCode(installation.orderNumber)}`} />}</section>}
         {admin && !finished && <Button variant="secondary" disabled={disabled} onClick={() => openMode('edit-details')}><MapPin size={16} />Corregir datos de instalación</Button>}
@@ -511,7 +565,7 @@ function InstallationDetails({ id, admin, installers, teams, onClose, onChanged 
           {admin ? <>{canPlan && <><Button variant="secondary" disabled={disabled || !installers.length} onClick={() => openMode('assign')}><UserRound size={16} />{installation.installerId ? 'Reasignar responsable' : 'Asignar responsable'}</Button><Button variant="secondary" disabled={disabled} onClick={() => openMode('reschedule')}><CalendarClock size={16} />Reprogramar</Button></>}{installation.status !== 'POSTPONED' && <Button variant="secondary" disabled={disabled} onClick={() => openMode('postpone')}><Pause size={16} />Aplazar instalación</Button>}{!installation.locationException && <Button variant="secondary" disabled={disabled} onClick={() => openMode('exception')}><ShieldCheck size={16} />Autorizar excepción GPS</Button>}</> : <>
             {installation.status !== 'POSTPONED' && ownStatus === 'ASSIGNED' && <Button disabled={disabled} onClick={() => void recordLocationAction('arrive')}><MapPin size={17} />{busy === 'arrive' ? 'Registrando llegada…' : 'Registrar llegada'}</Button>}
             {installation.status !== 'POSTPONED' && ownStatus === 'IN_PROGRESS' && <><Button variant="secondary" disabled={disabled} onClick={() => void sendAction({ action: 'pause', kind: 'REST' }, 'Inicio de tu descanso registrado.')}><Coffee size={16} />Iniciar descanso</Button><Button variant="secondary" disabled={disabled} onClick={() => void sendAction({ action: 'pause', kind: 'LUNCH' }, 'Inicio de tu almuerzo registrado.')}><Pause size={16} />Iniciar almuerzo</Button></>}
-            {installation.status !== 'POSTPONED' && ownStatus === 'PAUSED' && <Button disabled={disabled} onClick={() => void sendAction({ action: 'resume' }, 'Tu trabajo se reanudó.')}><Play size={17} />Reanudar trabajo</Button>}
+            {installation.status !== 'POSTPONED' && ownStatus === 'PAUSED' && <Button disabled={disabled} onClick={() => void recordLocationAction('resume')}><Play size={17} />Reanudar trabajo</Button>}
             {installation.status !== 'POSTPONED' && ownStatus && ['IN_PROGRESS', 'PAUSED'].includes(ownStatus) && <Button disabled={disabled} onClick={() => void recordLocationAction('checkout')}><MapPin size={17} />{busy === 'checkout' ? 'Registrando salida…' : 'Registrar salida'}</Button>}
             {installation.status !== 'POSTPONED' && lead && ownStatus && ['IN_PROGRESS', 'CHECKED_OUT'].includes(ownStatus) && <Button disabled={disabled || activeOthers.length > 0} onClick={() => openMode('complete')}><CheckCircle2 size={17} />Finalizar instalación</Button>}
             {lead && activeOthers.length > 0 && <p className="notice">Antes de finalizar, deben registrar su salida: {activeOthers.map(member => member.name).join(', ')}.</p>}
@@ -521,17 +575,23 @@ function InstallationDetails({ id, admin, installers, teams, onClose, onChanged 
           </>}
           <Button variant="secondary" disabled={disabled} onClick={() => openMode('note')}><MessageSquare size={16} />Añadir observación</Button>
         </div>}
-        {mode && !finished && <form className="stack installation-action-form" onSubmit={submit}>
+        {canLeaveFeedback && mode !== 'feedback' && <Button variant="secondary" disabled={disabled} onClick={() => openMode('feedback')}><MessageSquare size={16} />Añadir comentario de cierre</Button>}
+        {mode && (!finished || mode === 'feedback' && canLeaveFeedback) && <form className="stack installation-action-form" onSubmit={submit}>
           <h4>{modeTitle[mode]}</h4>
+          {mode === 'feedback' && <>
+            <Field label="Tipo de comentario" htmlFor="installation-feedback-category"><select className="select" id="installation-feedback-category" value={feedbackCategory} onChange={e => setFeedbackCategory(e.target.value as InstallationFeedbackCategory)} disabled={disabled}>{installationFeedbackCategories.map(category => <option key={category}>{category}</option>)}</select></Field>
+            <Field label="Comentario de cierre" htmlFor="installation-feedback-text"><textarea className="textarea" id="installation-feedback-text" rows={3} maxLength={2000} required value={note} onChange={e => setNote(e.target.value)} disabled={disabled} /></Field>
+          </>}
           {mode === 'assign' && <AssignmentFields value={assignment} onChange={setAssignment} installers={installers} teams={teams} disabled={disabled} prefix="installation-assign" />}
           {mode === 'reschedule' && <ScheduleFields start={start} end={end} setStart={setStart} setEnd={setEnd} disabled={disabled} prefix="installation-reschedule" />}
           {mode === 'edit-details' && <>
-            <Field label="Dirección de instalación" htmlFor="installation-edit-address"><input id="installation-edit-address" className="input" required maxLength={1000} value={address} onChange={event => setAddress(event.target.value)} disabled={disabled} /></Field>
+            <Field label="Dirección de instalación" htmlFor="installation-edit-address"><input id="installation-edit-address" className="input" required maxLength={1000} value={address} onChange={event => { setAddress(event.target.value); setPin(''); }} disabled={disabled} /></Field>
+            <WorksiteField prefix="installation-edit" address={address} pin={pin} onChange={setPin} disabled={disabled} />
             <div className="form-grid"><Field label="Persona de contacto" htmlFor="installation-edit-contact"><input id="installation-edit-contact" className="input" maxLength={120} value={contactName} onChange={event => setContactName(event.target.value)} disabled={disabled} /></Field><Field label="Teléfono de contacto" htmlFor="installation-edit-phone"><input id="installation-edit-phone" className="input" type="tel" maxLength={80} value={contactPhone} onChange={event => setContactPhone(event.target.value)} disabled={disabled} /></Field></div>
             <Field label="Indicaciones de instalación" htmlFor="installation-edit-instructions"><textarea id="installation-edit-instructions" className="textarea" rows={3} maxLength={4000} value={instructions} onChange={event => setInstructions(event.target.value)} disabled={disabled} /></Field>
           </>}
-          {mode === 'exception' && <p className="notice notice-warning">Esta autorización permite llegada y cierre sin GPS únicamente en esta instalación. El motivo y tu usuario quedarán registrados.</p>}
-          {mode === 'note' ? <Field label="Observación" htmlFor="installation-detail-note"><textarea id="installation-detail-note" className="textarea" rows={3} required maxLength={4000} value={note} onChange={event => setNote(event.target.value)} disabled={disabled} /></Field> : mode !== 'complete' && <Field label="Motivo del cambio" htmlFor="installation-change-reason"><textarea id="installation-change-reason" className="textarea" rows={3} required maxLength={2000} value={reason} onChange={event => setReason(event.target.value)} disabled={disabled} /></Field>}
+          {mode === 'exception' && <p className="notice notice-warning">Si el celular no consigue una lectura precisa, podrá registrar la jornada mediante esta excepción. Las lecturas precisas fuera del lugar se rechazan. El motivo y tu usuario quedarán registrados.</p>}
+          {mode === 'note' ? <Field label="Observación" htmlFor="installation-detail-note"><textarea id="installation-detail-note" className="textarea" rows={3} required maxLength={4000} value={note} onChange={event => setNote(event.target.value)} disabled={disabled} /></Field> : !['complete', 'feedback'].includes(mode) && <Field label="Motivo del cambio" htmlFor="installation-change-reason"><textarea id="installation-change-reason" className="textarea" rows={3} required maxLength={2000} value={reason} onChange={event => setReason(event.target.value)} disabled={disabled} /></Field>}
           {mode === 'complete' && <>
             <label className="installation-check"><input type="checkbox" required checked={mounted} onChange={event => setMounted(event.target.checked)} disabled={disabled} /><span>Montaje fijado y nivelado</span></label>
             <Field label="Conexión eléctrica" htmlFor="installation-electrical"><select id="installation-electrical" className="select" value={electrical} onChange={event => setElectrical(event.target.value as typeof electrical)} required disabled={disabled}><option value="">Selecciona el resultado</option><option value="VERIFIED">Verificada y probada</option><option value="NOT_APPLICABLE">No aplica a este trabajo</option></select></Field>
@@ -541,7 +601,7 @@ function InstallationDetails({ id, admin, installers, teams, onClose, onChanged 
             <Field label="Resultado de la instalación" htmlFor="installation-result"><textarea id="installation-result" className="textarea" rows={4} required maxLength={4000} value={result} onChange={event => setResult(event.target.value)} disabled={disabled} placeholder="Describe el resultado, las comprobaciones y las observaciones de terreno." /></Field>
             {absentMembers.length > 0 && <Field label="Motivo de cierre sin integrantes que no llegaron" htmlFor="installation-absent-reason" hint={`Sin llegada: ${absentMembers.map(member => member.name).join(', ')}. No se les registra tiempo trabajado ni una instalación finalizada.`}><textarea id="installation-absent-reason" className="textarea" rows={3} required maxLength={2000} value={absentMembersReason} onChange={event => setAbsentMembersReason(event.target.value)} disabled={disabled} /></Field>}
           </>}
-          <div className="modal-actions"><Button variant="secondary" onClick={() => { setMode(null); formVersionRef.current = null; }} disabled={Boolean(busy)}>Volver al detalle</Button><Button type="submit" disabled={disabled || (mode !== 'edit-details' && !installation.productionReady)}>{busy && busy !== 'view-photo' ? 'Guardando…' : mode === 'complete' ? 'Confirmar finalización' : 'Guardar cambio'}</Button></div>
+          <div className="modal-actions"><Button variant="secondary" onClick={() => { setMode(null); formVersionRef.current = null; }} disabled={Boolean(busy)}>Volver al detalle</Button><Button type="submit" disabled={disabled || (mode !== 'edit-details' && mode !== 'feedback' && !installation.productionReady)}>{busy && busy !== 'view-photo' ? 'Guardando…' : mode === 'complete' ? 'Confirmar finalización' : mode === 'feedback' ? 'Guardar comentario' : 'Guardar cambio'}</Button></div>
         </form>}
         <section className="installation-history"><h4><History size={18} />Historial de la instalación</h4>{events.length ? <ol>{events.map(event => <InstallationEventRow key={event.id} installationId={id} event={event} />)}</ol> : <p className="muted">No hay eventos registrados.</p>}</section>
       </>}
@@ -567,6 +627,7 @@ function InstallationEventRow({ installationId, event }: { installationId: strin
   return <li>
     <div className="installation-event-heading"><strong>{details.summary || actionLabels[event.action] || 'Registro de instalación'}</strong><time dateTime={event.occurredAt}>{formatDate(event.occurredAt, true)}</time></div>
     <p>{event.actor.name} · {ROLE_LABELS[event.actor.role as Role] || 'Usuario'}</p>
+    {event.action === 'member-feedback' && typeof details.category === 'string' && <p><strong>{details.category}</strong></p>}
     {details.reason && <p><strong>Motivo: </strong>{details.reason}</p>}{details.note && <p className="installation-event-note">{details.note}</p>}
     {changes.map((change, index) => <p key={`${change.label}:${index}`}><strong>{change.label}: </strong>{change.before || 'Sin información'} → {change.after || 'Sin información'}</p>)}
     {typeof details.previousInstallerName === 'string' && <p>Responsable anterior: {details.previousInstallerName}</p>}{typeof details.installerName === 'string' && <p>Responsable principal: {details.installerName}</p>}{previousMembers && <p>Integrantes anteriores: {previousMembers}</p>}{memberNames && <p>Integrantes: {memberNames}</p>}{typeof details.teamName === 'string' && <p>Equipo: {details.teamName}</p>}
@@ -576,7 +637,8 @@ function InstallationEventRow({ installationId, event }: { installationId: strin
     {result && <p className="installation-event-note"><strong>{typeof details.previousResult === 'string' ? 'Resultado de la visita anterior: ' : 'Resultado: '}</strong>{result}</p>}
     {checklist && <p>{checklist.mounted ? 'Montaje verificado' : 'Montaje sin verificar'} · {checklist.electrical === 'VERIFIED' ? 'Conexión eléctrica verificada' : checklist.electrical === 'NOT_APPLICABLE' ? 'Conexión eléctrica: no aplica' : 'Sin registro de prueba eléctrica'}</p>}
     {details.location && <p className="installation-location-proof"><MapPin size={13} />Ubicación: {details.location.latitude.toFixed(5)}, {details.location.longitude.toFixed(5)} · Precisión {Math.round(details.location.accuracy)} m · Captura {formatDate(details.location.capturedAt, true)}</p>}
-    {details.locationException === true && <p className="installation-location-proof"><ShieldCheck size={13} />Registro sin coordenadas mediante excepción autorizada por Administración.{typeof details.reason === 'string' ? ` Motivo: ${details.reason}` : ''}</p>}
+    {typeof details.distanceMeters === 'number' && <p>Distancia al punto de trabajo: {details.distanceMeters} m.</p>}
+    {details.locationException === true && <p className="installation-location-proof"><ShieldCheck size={13} />{details.location ? 'Registro con ubicación imprecisa' : 'Registro sin coordenadas'} mediante excepción autorizada por Administración.{typeof details.reason === 'string' ? ` Motivo: ${details.reason}` : ''}</p>}
     {photoIds.map(photoId => <InstallationHistoryPhoto key={photoId} installationId={installationId} evidenceId={photoId} />)}
   </li>;
 }

@@ -12,6 +12,7 @@ import type { Database } from '../src/db/types.js';
 import { syncInstallationAfterOrderEdit } from '../src/installations/service.js';
 
 const API='/api/v1',ORIGIN='http://127.0.0.1:5173',PASSWORD='Clave de instalaciones segura 2026!';
+const worksite={latitude:7.119,longitude:-73.122};
 const config=readConfig({NODE_ENV:'test',APP_ORIGINS:ORIGIN,LOGIN_RATE_LIMIT:'100'});
 type Session={cookie:string;csrf:string;user:PublicUser};
 type Installation={id:string;orderId:string;status:string;version:number;installerId:string|null;
@@ -56,7 +57,7 @@ async function readyOrder(ready=true) {
 function schedule(orderId:string,overrides:Record<string,unknown>={}) {
   return {requestId:randomUUID(),orderId,installerId:installer.user.id,
     scheduledStartAt:new Date(Date.now()-3600000).toISOString(),scheduledEndAt:new Date(Date.now()+3600000).toISOString(),
-    address:'Calle 20 # 10-30',contactName:'Persona de contacto',contactPhone:'3001234567',instructions:'Instalar el letrero.',...overrides};
+    address:'Calle 20 # 10-30',worksite,contactName:'Persona de contacto',contactPhone:'3001234567',instructions:'Instalar el letrero.',...overrides};
 }
 async function create(overrides:Record<string,unknown>={}):Promise<Installation> {
   const order=await readyOrder();const response=await post('/installations',schedule(order.id,overrides));
@@ -87,6 +88,97 @@ beforeEach(async()=>{
 });
 afterAll(async()=>{await db?.close();});
 
+describe('cortes de productividad de instalaciones',()=>{
+  it('cuenta OT y visitas por separado, recorta tiempos al día Bogotá y conserva atribución histórica',async()=>{
+    const job=await create({installerIds:[installer.user.id,other.user.id]});
+    const lead=installer.user.id,helper=other.user.id;
+    await db.query(`UPDATE installation_events SET occurred_at='2025-03-10 15:00Z',
+      details=jsonb_set(details,'{scheduledEndAt}','"2025-03-15T05:35:00Z"'::jsonb)
+      WHERE installation_id=$1 AND action='create'`,[job.id]);
+    async function event(action:string,at:string,details:object) {
+      await db.query(`INSERT INTO installation_events(id,installation_id,actor_id,action,to_status,occurred_at,details)
+        VALUES($1,$2,$3,$4,'COMPLETED',$5,$6::jsonb)`,[randomUUID(),job.id,lead,action,at,JSON.stringify(details)]);
+    }
+    await event('pause','2025-03-15T05:10:00Z',{workSegments:[{workedById:lead,elapsedSeconds:1200},{workedById:helper,elapsedSeconds:420}]});
+    // This old closure has no snapshots. Use its historical schedule and assignment, excluding absences.
+    await event('complete','2025-03-15T05:45:00Z',{absentMembers:[{userId:helper}]});
+    await event('complete','2025-03-16T05:00:02Z',{completedAt:'2025-03-16T04:59:59Z',scheduledEndAt:'2025-03-16T05:00:00Z',
+      participantIds:[lead,helper]});
+    await event('checkout','2025-03-16T05:15:00Z',{workSegments:[{workedById:lead,elapsedSeconds:1800,endedAt:'2025-03-16T05:15:00Z'}]});
+    const path='/installations/analytics?from=2025-03-15&to=2025-03-15';
+    const all=await get(path);
+    expect(all.status,JSON.stringify(all.body)).toBe(200);
+    expect(all.body.totals).toEqual({closedInstallations:1,closedVisits:2,onTime:1,late:1,averageLateMinutes:10,
+      workedInstallations:1,netWorkMinutes:32});
+    expect(all.body.installers).toEqual(expect.arrayContaining([expect.objectContaining({id:lead,netWorkMinutes:25,closedVisits:2}),
+      expect.objectContaining({id:helper,netWorkMinutes:7,closedVisits:1,late:0})]));
+    const own=await get(path,other);
+    expect(own.body.totals).toMatchObject({workedInstallations:1,netWorkMinutes:7,closedVisits:1,onTime:1,averageLateMinutes:null});
+    expect(own.body).not.toHaveProperty('installers');
+    expect(JSON.stringify(own.body)).not.toContain(lead);
+    const next=await get('/installations/analytics?from=2025-03-16&to=2025-03-16');
+    expect(next.body.totals).toMatchObject({closedVisits:0,netWorkMinutes:15});
+    await event('complete','2025-03-01T17:00:00Z',{participantIds:[lead]});
+    const missingSchedule=await get('/installations/analytics?from=2025-03-01&to=2025-03-01');
+    expect(missingSchedule.body.totals).toMatchObject({closedVisits:1,onTime:0,late:0});
+    expect((await get(path,await actor('ADMIN_INSTALADORES'))).body.totals).toEqual(all.body.totals);
+    expect((await get(path,await actor('DISENO'))).status).toBe(403);
+    expect((await get(path+'&installerId='+lead,other)).status).toBe(400);
+    expect((await get('/installations/analytics?from=2025-03-17&to=2025-03-15')).status).toBe(400);
+  });
+});
+
+describe('Imagen de referencia y avances por solicitud',()=>{
+  it('guarda la referencia junto con la programación y restringe su lectura a la instalación',async()=>{
+    const order=await readyOrder(), body=schedule(order.id,{referenceImageBase64:JPEG.toString('base64')});
+    expect((await post('/installations',{...body,referenceImageBase64:'bm90LWEtanBlZw=='})).status).toBe(400);
+    const created=await post('/installations',body);
+    expect(created.status,JSON.stringify(created.body)).toBe(201);
+    expect((await post('/installations',body)).body.replayed).toBe(true);
+    const id=created.body.installation.id, detail=await get(`/installations/${id}`,installer);
+    const photoId=detail.body.events.find((e:{action:string})=>e.action==='create').details.referencePhotoId;
+    const path=`/installations/${id}/photos/${photoId}`;
+    const response=await get(path,installer);
+    expect(response.status).toBe(200);expect(response.body).toEqual(JPEG);
+    expect(response.headers['cache-control']).toContain('no-store');
+    expect((await get(path,other)).status).toBe(404);
+    expect((await request(app).get(API+path)).status).toBe(401);
+    expect(detail.body.installation.evidence).toBe(null);
+    expect((await db.query('SELECT id FROM installation_photos WHERE installation_id=$1',[id])).rows).toHaveLength(1);
+    expect((await db.query("SELECT relrowsecurity FROM pg_class WHERE relname='installation_photos'")).rows[0]).toEqual({relrowsecurity:true});
+  });
+
+  it('vincula un montaje completo al pedido, conserva actor, reintentos y evidencia final independiente',async()=>{
+    const manager=await actor('ADMIN_INSTALADORES'), row=await create();
+    const path=`/installations/${row.id}`;
+    expect((await action(row,'request-progress',{note:'Prueba'},installer)).status).toBe(403);
+    const requested=await action(row,'request-progress',{note:'Mostrar los anclajes'},manager);
+    expect(requested.status).toBe(200);
+    const event=(await get(path,installer)).body.events.find((e:{action:string})=>e.action==='request-progress');
+    expect(event).toMatchObject({actor:{id:manager.user.id},details:{note:'Mostrar los anclajes'}});
+    const images=[JPEG.toString('base64'),JPEG.toString('base64')];
+    const send=(data:object,session=installer)=>post(path+'/progress',data,session);
+    const body={version:requested.body.installation.version,requestId:randomUUID(),progressRequestId:event.id,images};
+    expect((await send(body)).status).toBe(409);
+    const active=await start(requested.body.installation); body.version=active.version;
+    expect((await send(body,other)).status).toBe(404);
+    expect((await send(body,admin)).status).toBe(403);
+    expect((await send({...body,images:[images[0],'bm90LWEtanBlZw==']})).status).toBe(400);
+    expect((await db.query('SELECT id FROM installation_photos WHERE installation_id=$1',[row.id])).rows).toHaveLength(0);
+    expect((await send({...body,progressRequestId:randomUUID()})).status).toBe(409);
+    const saved=await send(body); expect(saved.status,JSON.stringify(saved.body)).toBe(201);
+    expect((await send(body)).body.replayed).toBe(true);
+    expect(saved.body.installation.evidence).toBe(null);
+    expect((await send({...body,requestId:randomUUID(),version:saved.body.installation.version})).status).toBe(409);
+    const delivery=(await get(path,manager)).body.events.find((e:{action:string})=>e.action==='progress-photos');
+    expect(delivery).toMatchObject({actor:{id:installer.user.id},details:{progressRequestId:event.id}});
+    expect(delivery.details.photoIds).toHaveLength(2);
+    expect((await get(path+'/photos/'+delivery.details.photoIds[1],manager)).body).toEqual(JPEG);
+    expect((await get(path+'/photos/'+delivery.details.photoIds[1],other)).status).toBe(404);
+    expect((await get(path+'/evidence/'+delivery.details.photoIds[0],installer)).status).toBe(404);
+  });
+});
+
 describe('Administrador de Instaladores',()=>{
   it('Adminmaster puede crear el rol y éste gestiona programación, equipos, excepciones y evidencias sin dinero',async()=>{
     const email=`manager-${randomUUID()}@example.test`;
@@ -111,7 +203,7 @@ describe('Administrador de Instaladores',()=>{
     const scheduled=await post('/installations',schedule(ready.id,{installerId:undefined,teamId:team.body.team.id}),manager);
     expect(scheduled.status,JSON.stringify(scheduled.body)).toBe(201);
     let row=scheduled.body.installation as Installation;
-    const correction=await action(row,'edit-details',{address:'Carrera 30 # 15-40',contactName:'Nuevo contacto',
+    const correction=await action(row,'edit-details',{address:'Carrera 30 # 15-40',worksite,contactName:'Nuevo contacto',
       contactPhone:'3007654321',instructions:'Usar el acceso lateral.',reason:'Datos confirmados por el cliente.'},manager);
     expect(correction.status).toBe(200);row=correction.body.installation;
     const postponed=await action(row,'postpone',{reason:'Reprogramación por coordinación.'},manager);
@@ -266,9 +358,40 @@ describe('Instalaciones: integridad y privacidad',()=>{
     expect((await action(row,'authorize-location-exception',{reason:'Sin señal'})).status).toBe(403);
     const exception=await action(row,'authorize-location-exception',{reason:'El teléfono no obtiene posición; se verificó por llamada.'},admin);
     expect(exception.status).toBe(200);
+    expect((await action(exception.body.installation,'arrive',{location:location({latitude:7.15})})).body.error.code).toBe('LOCATION_OUTSIDE_WORKSITE');
+    expect((await action(exception.body.installation,'arrive',{location:location({latitude:7.15,accuracy:90})})).body.error.code).toBe('LOCATION_OUTSIDE_WORKSITE');
     const arrived=await action(exception.body.installation,'arrive');expect(arrived.status).toBe(200);
     const detail=await get(`/installations/${row.id}`);expect(detail.body.events[0].details.locationException).toBe(true);
     expect(new Date(detail.body.events[0].occurredAt).getTime()).toBeGreaterThan(Date.now()-10000);
+    expect((await action(arrived.body.installation,'checkout',{location:location({accuracy:90})})).status).toBe(200);
+    expect((await get(`/installations/${row.id}`)).body.events[0].details).toMatchObject({locationException:true,location:{accuracy:90},distanceMeters:0});
+  });
+  it('valida el punto de trabajo y su margen en llegada, reanudación, salida y cierre',async()=>{
+    const order=await readyOrder();
+    expect((await post('/installations',schedule(order.id,{worksite:undefined}))).status).toBe(400);
+    expect((await post('/installations',schedule(order.id,{worksite:{latitude:-91,longitude:0}}))).status).toBe(400);
+    const created=await post('/installations',schedule(order.id));
+    let row=created.body.installation;
+    const far=location({latitude:7.15});
+    expect((await action(row,'arrive',{location:far})).body.error.code).toBe('LOCATION_OUTSIDE_WORKSITE');
+    // 83 m away with ±25 m accuracy overlaps the edge of the 100 m zone.
+    expect((await action(row,'arrive',{location:location({latitude:7.11975,accuracy:25})})).body.error.code).toBe('LOCATION_OUTSIDE_WORKSITE');
+    expect((await action(row,'arrive',{location:location({accuracy:51})})).body.error.code).toBe('LOCATION_INACCURATE');
+    expect((await action(row,'arrive',{location:location({capturedAt:new Date(Date.now()-65000).toISOString()})})).body.error.code).toBe('LOCATION_STALE');
+    // Simulate an installation programmed before migration 018.
+    await db.query('UPDATE installations SET site_latitude=NULL,site_longitude=NULL WHERE id=$1',[row.id]);
+    expect((await action(row,'arrive',{location:location()})).body.error.code).toBe('WORKSITE_REQUIRED');
+    const correction={address:'Punto corregido',worksite,contactName:'',contactPhone:'',instructions:'',reason:'Punto confirmado por el cliente'};
+    const corrected=await action(row,'edit-details',correction,admin);
+    expect(corrected.status).toBe(200);row=await start(corrected.body.installation);
+    const history=await get(`/installations/${row.id}`);
+    expect(history.body.events[0].details).toMatchObject({distanceMeters:0,radiusMeters:100,worksite});
+    const paused=await action(row,'pause',{kind:'LUNCH'});row=paused.body.installation;
+    expect((await action(row,'resume',{location:far})).body.error.code).toBe('LOCATION_OUTSIDE_WORKSITE');
+    const resumed=await action(row,'resume',{location:location()});row=resumed.body.installation;
+    expect((await action(row,'checkout',{location:far})).body.error.code).toBe('LOCATION_OUTSIDE_WORKSITE');
+    expect((await action(row,'complete',{location:far,result:'Terminado',checklist:{mounted:true,electrical:'VERIFIED'},photoId:randomUUID()})).body.error.code).toBe('LOCATION_OUTSIDE_WORKSITE');
+    expect((await get(`/installations/${row.id}`)).body.installation).toMatchObject({status:'IN_PROGRESS',version:row.version});
   });
   it('administración no puede suplantar llegada ni salida del instalador',async()=>{
     const row=await create();expect((await action(row,'arrive',{location:location()},admin)).status).toBe(403);
@@ -282,7 +405,7 @@ describe('Instalaciones: integridad y privacidad',()=>{
     await db.query("UPDATE installation_members SET active_since=clock_timestamp()-interval '10 minutes' WHERE installation_id=$1 AND user_id=$2",[row.id,installer.user.id]);
     const paused=await action(row,'pause',{kind:'LUNCH',note:'Almuerzo'});expect(paused.status).toBe(200);
     row=paused.body.installation;expect(row.status).toBe('PAUSED');expect(row.netWorkMinutes).toBeGreaterThanOrEqual(10);
-    const resumed=await action(row,'resume');expect(resumed.status).toBe(200);row=resumed.body.installation;
+    const resumed=await action(row,'resume',{location:location()});expect(resumed.status).toBe(200);row=resumed.body.installation;
     const postponed=await action(row,'postpone',{reason:'Por orden de administración'},admin);
     expect(postponed.status).toBe(200);expect(postponed.body.installation.status).toBe('POSTPONED');
     expect((await action(postponed.body.installation,'arrive',{location:location()})).status).toBe(409);
@@ -377,7 +500,7 @@ describe('Instalaciones: integridad y privacidad',()=>{
     await db.query("UPDATE installation_members SET active_since=clock_timestamp()-interval '3 minutes' WHERE installation_id=$1 AND user_id=$2",[row.id,other.user.id]);
     const paused=await action(row,'pause',{kind:'REST'});expect(paused.status).toBe(200);row=paused.body.installation;
     expect(row.status).toBe('IN_PROGRESS');
-    const resumed=await action(row,'resume');expect(resumed.status).toBe(200);row=resumed.body.installation;
+    const resumed=await action(row,'resume',{location:location()});expect(resumed.status).toBe(200);row=resumed.body.installation;
     const saved=await photo(row);expect(saved.status).toBe(201);row=saved.body.installation;
     const closing={location:location(),result:'Instalación conjunta terminada',checklist:{mounted:true,electrical:'VERIFIED'},photoId:saved.body.evidence.id};
     expect((await action(row,'complete',closing)).body.error.code).toBe('MEMBERS_STILL_WORKING');
@@ -406,6 +529,30 @@ describe('Instalaciones: integridad y privacidad',()=>{
     const performance=(await get('/installations')).body.performance;
     expect(performance.find((person:{installerId:string})=>person.installerId===installer.user.id).netWorkMinutes).toBeGreaterThanOrEqual(5);
     expect(performance.find((person:{installerId:string})=>person.installerId===other.user.id).netWorkMinutes).toBe(0);
+  });
+  it('permite comentarios de cierre solo de participantes con salida y conserva el cierre ante reintentos',async()=>{
+    let row=await start(await create({installerIds:[installer.user.id,other.user.id]}));
+    const comment={category:'Sugerencia',note:'Coordinar acceso a la fachada con el cliente.'};
+    expect((await action(row,'member-feedback',comment,admin)).status).toBe(403);
+    expect((await action(row,'member-feedback',comment,installer)).status).toBe(403);
+    expect((await action(row,'member-feedback',comment,other)).status).toBe(409);
+    row=(await action(row,'arrive',{location:location()},other)).body.installation;
+    row=(await action(row,'checkout',{location:location()},other)).body.installation;
+    expect((await action(row,'member-feedback',{...comment,note:'  '},other)).status).toBe(400);
+    const saved=await photo(row);
+    row=(await action(saved.body.installation,'complete',{location:location(),result:'Montaje terminado',
+      checklist:{mounted:true,electrical:'VERIFIED'},photoId:saved.body.evidence.id})).body.installation;
+    const requestId=randomUUID();
+    const first=await action(row,'member-feedback',{requestId,...comment},other);
+    expect(first.status).toBe(200);
+    expect(first.body.installation).toMatchObject({status:'COMPLETED',version:row.version+1});
+    expect((await action(row,'member-feedback',{requestId,...comment},other)).body.replayed).toBe(true);
+    for(const session of [admin,other]){
+      const events=(await get(`/installations/${row.id}`,session)).body.events.filter((e:{action:string})=>e.action==='member-feedback');
+      expect(events).toHaveLength(1);
+      expect(events[0]).toMatchObject({actor:{id:other.user.id},details:comment});
+    }
+    expect(JSON.stringify((await get(`/installations/${row.id}`,installer)).body.events)).not.toContain(comment.note);
   });
   it('el principal debe justificar ausentes y no les atribuye instalación completada',async()=>{
     let row=await start(await create({installerIds:[installer.user.id,other.user.id]}));
@@ -471,7 +618,7 @@ describe('Instalaciones: integridad y privacidad',()=>{
     expect(row.status).toBe('IN_PROGRESS');expect(paused.body.installation.personalStatus).toBe('PAUSED');
     expect((await get('/installations?status=PAUSED',other)).body.items).toHaveLength(1);
     expect((await get('/installations?status=IN_PROGRESS',installer)).body.items).toHaveLength(1);
-    const resumed=await action(row,'resume',{},other);expect(resumed.status).toBe(200);row=resumed.body.installation;
+    const resumed=await action(row,'resume',{location:location()},other);expect(resumed.status).toBe(200);row=resumed.body.installation;
     const exited=await action(row,'checkout',{location:location()},other);expect(exited.status).toBe(200);row=exited.body.installation;
     expect(exited.body.installation.personalStatus).toBe('CHECKED_OUT');
     expect((await get('/installations?status=CHECKED_OUT',other)).body.items).toHaveLength(1);
@@ -548,7 +695,7 @@ describe('Instalaciones: integridad y privacidad',()=>{
     const row=await start(await create());
     const before=(await db.query('SELECT * FROM installation_members WHERE installation_id=$1',[row.id])).rows;
     const payload={requestId:randomUUID(),version:row.version,action:'edit-details',
-      address:'Carrera 15 # 30-22, Bucaramanga',contactName:'Nuevo contacto',contactPhone:'3107654321',
+      address:'Carrera 15 # 30-22, Bucaramanga',worksite,contactName:'Nuevo contacto',contactPhone:'3107654321',
       instructions:'Montaje en la segunda entrada.',reason:'El cliente confirmó el lugar correcto.'};
     const corrected=await post(`/installations/${row.id}/actions`,payload,editor);
     expect(corrected.status).toBe(200);expect(corrected.body.installation).toMatchObject({
@@ -573,7 +720,7 @@ describe('Instalaciones: integridad y privacidad',()=>{
   });
   it('editar datos exige administración, dirección y motivo, y permite corregir una aplazada con producción pendiente',async()=>{
     let row=await create();
-    const correction={address:'Calle nueva',contactName:'',contactPhone:'',instructions:'',reason:'Corrección solicitada.'};
+    const correction={address:'Calle nueva',worksite,contactName:'',contactPhone:'',instructions:'',reason:'Corrección solicitada.'};
     expect((await action(row,'edit-details',correction,installer)).status).toBe(403);
     expect((await action(row,'edit-details',{...correction,reason:'   '},admin)).status).toBe(400);
     expect((await action(row,'edit-details',{...correction,address:'   '},admin)).status).toBe(400);
@@ -620,7 +767,7 @@ describe('Instalaciones: integridad y privacidad',()=>{
     const complete=await action(row,'complete',{location:location(),result:'Instalación concluida',
       checklist:{mounted:true,electrical:'NOT_APPLICABLE'},photoId:saved.body.evidence.id});
     expect(complete.status).toBe(200);row=complete.body.installation;
-    const correction=await action(row,'edit-details',{address:'Otro lugar',contactName:'',contactPhone:'',
+    const correction=await action(row,'edit-details',{address:'Otro lugar',worksite,contactName:'',contactPhone:'',
       instructions:'',reason:'Intento de cambio'},admin);
     expect(correction.status).toBe(409);
     expect((await get(`/installations/${row.id}`)).body.installation.address).toBe('Calle 20 # 10-30');

@@ -99,7 +99,7 @@ function installationInput(orderId: string, installerId?: string) {
     requestId: randomUUID(), orderId, ...(installerId ? { installerId } : {}),
     scheduledStartAt: new Date(Date.now() - 15 * 60_000).toISOString(),
     scheduledEndAt: new Date(Date.now() + 2 * 60 * 60_000).toISOString(),
-    address: 'Calle 35 # 10-20, Bucaramanga', contactName: 'Contacto de montaje', contactPhone: '3001234567',
+    address: 'Calle 35 # 10-20, Bucaramanga', worksite: {latitude:7.1193,longitude:-73.1227}, contactName: 'Contacto de montaje', contactPhone: '3001234567',
     instructions: 'Instalar sobre el punto de anclaje acordado con el cliente.',
   };
 }
@@ -248,6 +248,12 @@ test('interfaz real: Administración asigna y el instalador registra llegada, pa
   await page.setViewportSize({ width: 1440, height: 1000 });
   await page.goto('/installations');
   await expect(page.getByRole('heading', { name: 'Gestión de Instalaciones', exact: true })).toBeVisible();
+  const period = page.waitForResponse(response => response.url().includes('/installations/analytics?from=2025-04-01&to=2025-06-30'));
+  await page.getByLabel('Corte de productividad').selectOption('quarter');
+  await page.getByLabel('Fecha del corte').fill('2025-05-18');
+  expect((await json(await period)).totals.closedVisits).toBe(0);
+  await expect(page.getByRole('heading',{name:/01 de abr.*30 de jun|01 abr.*30 jun/})).toBeVisible();
+  await page.getByLabel('Corte de productividad').selectOption('month');
   const open = page.getByRole('button', { name: `Abrir instalación ${code}`, exact: true }).filter({ visible: true });
   await expect(open).toBeVisible();
   for (const width of [1440, 1200, 390, 320]) {
@@ -265,6 +271,9 @@ test('interfaz real: Administración asigna y el instalador registra llegada, pa
   await adminDialog.getByRole('button', { name: 'Guardar cambio', exact: true }).click();
   const assigned = await json(await assignedResponse);
   expect(assigned.installation).toMatchObject({ installerId: owner.id, status: 'ASSIGNED' });
+  await adminDialog.getByLabel('Qué debe mostrar el avance (opcional)').fill('Mostrar el anclaje y la fachada');
+  await adminDialog.getByRole('button',{name:'Solicitar avance',exact:true}).click();
+  await expect(adminDialog.getByText('Avance solicitado',{exact:true})).toBeVisible();
   await expect(adminDialog.getByRole('button', { name: 'Reasignar responsable', exact: true })).toBeVisible();
   for (const width of [1440, 390, 320]) {
     await page.setViewportSize({ width, height: 900 });
@@ -295,7 +304,7 @@ test('interfaz real: Administración asigna y el instalador registra llegada, pa
     await mobile.setViewportSize({ width: 390, height: 844 });
     await mobile.getByRole('button', { name: `Abrir instalación ${code}`, exact: true }).filter({ visible: true }).click();
     const dialog = mobile.getByRole('dialog', { name: `${code} · Instalación`, exact: true });
-    await expect(dialog.getByText('No hay seguimiento continuo.', { exact: false })).toBeVisible();
+    await expect(dialog.getByText('100 m del punto de trabajo', { exact: false })).toBeVisible();
     await expect(dialog.getByRole('link', { name: 'Abrir OT completa', exact: true })).toHaveCount(0);
     await expect(dialog.getByRole('link', { name: 'Abrir Maps', exact: true })).toHaveAttribute('href', /google\.com\/maps\/search/);
     await noHorizontalOverflow(mobile);
@@ -308,10 +317,25 @@ test('interfaz real: Administración asigna y el instalador registra llegada, pa
     await own.context.setOffline(false);
     await expect(dialog.getByRole('button', { name: 'Registrar llegada', exact: true })).toBeEnabled();
 
+    await own.context.setGeolocation({latitude:7.15,longitude:-73.1227,accuracy:12});
+    await dialog.getByRole('button', { name:'Registrar llegada', exact:true }).click();
+    await expect(dialog.getByRole('alert')).toContainText('punto de trabajo');
+    expect((await json(await admin.request.get(`${API}/installations/${installation.id}`))).installation.status).toBe('ASSIGNED');
+    await own.context.setGeolocation({latitude:7.1193,longitude:-73.1227,accuracy:12});
     const arrivedResponse = mobile.waitForResponse(response => response.url().endsWith(`/installations/${installation.id}/actions`) && response.request().method() === 'POST');
     await dialog.getByRole('button', { name: 'Registrar llegada', exact: true }).click();
     expect((await json(await arrivedResponse)).installation.status).toBe('IN_PROGRESS');
     await expect(dialog.getByRole('button', { name: 'Iniciar descanso', exact: true })).toBeVisible();
+    const advanceImage = Buffer.from(await photoBase64(mobile,'image/png'),'base64');
+    await dialog.getByLabel('Fotografías del avance (hasta 6)').setInputFiles([
+      {name:'anclaje.png',mimeType:'image/png',buffer:advanceImage},
+      {name:'fachada.png',mimeType:'image/png',buffer:advanceImage},
+    ]);
+    await dialog.getByRole('button',{name:'Enviar avance',exact:true}).click();
+    await expect(dialog.getByText('Avance recibido',{exact:true})).toBeVisible();
+    const montage = dialog.getByAltText('Foto 2 del avance',{exact:true});
+    await montage.scrollIntoViewIfNeeded();
+    await expect.poll(() => montage.evaluate(element => (element as HTMLImageElement).naturalWidth)).toBeGreaterThan(0);
 
     for (const pause of ['Iniciar descanso', 'Iniciar almuerzo']) {
       const pausedResponse = mobile.waitForResponse(response => response.url().endsWith(`/installations/${installation.id}/actions`) && response.request().method() === 'POST');
@@ -443,7 +467,7 @@ test('equipos: dos instaladores comparten el trabajo y registran su jornada sin 
     const paused = await json(await action(own.session, id, { action: 'pause', kind: 'REST' }));
     expect(paused.installation.members.find((person: { userId: string }) => person.userId === leader.id).status).toBe('PAUSED');
     expect(paused.installation.members.find((person: { userId: string }) => person.userId === member.id).status).toBe('IN_PROGRESS');
-    await json(await action(own.session, id, { action: 'resume' }));
+    await json(await action(own.session, id, { action: 'resume', location:location() }));
     const memberPause = await json(await action(colleague.session, id, { action: 'pause', kind: 'LUNCH' }));
     expect(memberPause.installation.status).toBe('IN_PROGRESS');
     const memberPaused = await json(await colleague.session.request.get(`${API}/installations?status=PAUSED`));
@@ -452,7 +476,7 @@ test('equipos: dos instaladores comparten el trabajo y registran su jornada sin 
     expect(leaderPaused.items.map((item: InstallationFixture) => item.id)).not.toContain(id);
     await mobile.goto('/installations?status=PAUSED');
     await expect(mobile.getByRole('button', { name: `Abrir instalación ${code}`, exact: true }).filter({ visible: true })).toBeVisible();
-    await json(await action(colleague.session, id, { action: 'resume' }));
+    await json(await action(colleague.session, id, { action: 'resume', location:location() }));
 
     const current = await json(await own.session.request.get(`${API}/installations/${id}`));
     const photo = await json(await own.session.request.post(`${API}/installations/${id}/evidence`, {
@@ -490,6 +514,25 @@ test('equipos: dos instaladores comparten el trabajo y registran su jornada sin 
     }
     await mobile.reload();
     await expect(dialog.getByRole('heading', { name: 'Resultado de la instalación', exact: true })).toBeVisible();
+    await expect(dialog.getByRole('button', { name: 'Imprimir / Guardar PDF' })).toHaveCount(0);
+    await dialog.getByRole('button', { name: 'Añadir comentario de cierre' }).click();
+    await dialog.getByLabel('Tipo de comentario').selectOption('Reclamo');
+    await dialog.getByLabel('Comentario de cierre', { exact:true }).fill('La cuadrilla esperó por acceso a la fachada.');
+    await dialog.getByRole('button', { name:'Guardar comentario' }).click();
+    await expect(dialog.getByText('La cuadrilla esperó por acceso a la fachada.', { exact:true })).toBeVisible();
+    await page.goto(`/installations?installation=${id}`);
+    await expect(page.getByText('La cuadrilla esperó por acceso a la fachada.', { exact:true })).toBeVisible();
+    await page.evaluate(() => { window.print = () => { document.body.dataset.printRequested = 'true'; }; });
+    await page.getByRole('button', { name:'Imprimir / Guardar PDF' }).click();
+    await expect(page.locator('body')).toHaveAttribute('data-print-requested','true');
+    await page.emulateMedia({media:'print'});
+    const sheet = page.getByRole('article', {name:'Ficha de instalación'});
+    await expect(sheet).toBeVisible();
+    await expect(sheet).toContainText(code);
+    await expect(sheet).toContainText('Trabajo en equipo terminado y verificado.');
+    await expect(page.locator('#root')).toBeHidden();
+    const pdf = await page.pdf({path:testInfo.outputPath('ficha-instalacion.pdf'), preferCSSPageSize:true});
+    expect(pdf.subarray(0,5).toString()).toBe('%PDF-');
     await noHorizontalOverflow(mobile);
     await mobile.screenshot({ path: testInfo.outputPath('equipo-mobile-finalizado.png'), fullPage: false });
   } finally {
@@ -514,7 +557,11 @@ test('progreso: programación sin guardar y corrección administrativa conservan
   await programming.getByLabel('Inicio programado', { exact: true }).fill('2026-11-03T09:00');
   await programming.getByLabel('Finalización programada', { exact: true }).fill('2026-11-03T11:00');
   await programming.getByLabel('Dirección de instalación', { exact: true }).fill('Carrera 20 # 30-40, Bucaramanga');
+  await programming.getByLabel('Coordenadas del punto de trabajo').fill('7.1193, -73.1227');
   await programming.getByLabel('Persona de contacto', { exact: true }).fill('Contacto conservado al navegar');
+  await programming.getByLabel('Imagen de referencia (opcional)').setInputFiles({
+    name:'referencia.png',mimeType:'image/png',buffer:Buffer.from(await photoBase64(page,'image/png'),'base64'),
+  });
   await page.goBack();
   await expect(page).toHaveURL(/\/orders$/);
   await expect(programming).not.toBeVisible();
@@ -528,8 +575,12 @@ test('progreso: programación sin guardar y corrección administrativa conservan
   const detail = page.getByRole('dialog', { name: `${code} · Instalación`, exact: true });
   await expect(detail.getByRole('heading', { name: 'Trabajos de la OT', exact: true })).toBeVisible();
   await expect(detail.getByText('Aviso terminado para fachada', { exact: true })).toBeVisible();
+  const reference = detail.getByAltText('Imagen de referencia de la instalación',{exact:true});
+  await reference.scrollIntoViewIfNeeded();
+  await expect.poll(() => reference.evaluate(element => (element as HTMLImageElement).naturalWidth)).toBeGreaterThan(0);
   await detail.getByRole('button', { name: 'Corregir datos de instalación', exact: true }).click();
   await detail.getByLabel('Dirección de instalación', { exact: true }).fill('Calle 45 # 12-18, Bucaramanga');
+  await detail.getByLabel('Coordenadas del punto de trabajo').fill('7.1193, -73.1227');
   await detail.getByLabel('Indicaciones de instalación', { exact: true }).fill('Usar acceso lateral al establecimiento.');
   await detail.getByLabel('Motivo del cambio', { exact: true }).fill('El cliente confirmó otra dirección para el montaje.');
   await detail.getByRole('link', { name: 'Abrir OT completa', exact: true }).click();
@@ -642,6 +693,7 @@ test('Administrador de Instaladores se crea desde Usuarios y sólo accede a gest
     await form.getByLabel('Inicio programado',{exact:true}).fill(localInput(0));
     await form.getByLabel('Finalización programada',{exact:true}).fill(localInput(7200000));
     await form.getByLabel('Dirección de instalación',{exact:true}).fill('Carrera 15 # 20-30, Bucaramanga');
+    await form.getByLabel('Coordenadas del punto de trabajo').fill('7.1193, -73.1227');
     const scheduleResponse=manager.waitForResponse(response=>response.request().method()==='POST'&&response.url().endsWith('/installations'));
     await form.getByRole('button',{name:'Programar instalación',exact:true}).click();
     const scheduled=await json(await scheduleResponse,201);expect(scheduled.installation.installerId).toBe(owner.id);

@@ -1,9 +1,24 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { installationCut } from '../src/data/installationAnalytics';
 import { captureInstallationLocation, installationDateTimeInput, installationDurationText, installationScheduleIso, MAX_INSTALLATION_PHOTO_BYTES, prepareInstallationPhoto } from '../src/data/installations';
 
 afterEach(() => {
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
+});
+
+describe('cortes de productividad por fecha de referencia', () => {
+  it.each([
+    ['day','2024-02-29','2024-02-29','2024-02-29'],
+    ['fortnight','2024-02-15','2024-02-01','2024-02-15'],
+    ['fortnight','2024-02-16','2024-02-16','2024-02-29'],
+    ['month','2025-02-28','2025-02-01','2025-02-28'],
+    ['quarter','2025-03-31','2025-01-01','2025-03-31'],
+    ['quarter','2025-04-01','2025-04-01','2025-06-30'],
+    ['year','2025-12-31','2025-01-01','2025-12-31'],
+  ] as const)('%s al %s', (cut,day,from,to) => {
+    expect(installationCut(cut,day)).toEqual({from,to});
+  });
 });
 
 describe('Programación uniforme en hora de Colombia', () => {
@@ -38,26 +53,28 @@ describe('Duración legible de la jornada', () => {
 
 describe('Capturas puntuales de ubicación para Instalaciones', () => {
   it('solicita una posición nueva con permiso del navegador y conserva precisión y fecha de captura', async () => {
-    const timestamp = Date.parse('2026-10-26T15:30:00Z');
-    const getCurrentPosition = vi.fn((success: PositionCallback, _failure?: PositionErrorCallback, _options?: PositionOptions) => success({
-      coords: { latitude: 7.1193, longitude: -73.1227, accuracy: 18 }, timestamp,
-    } as GeolocationPosition));
+    const timestamp = Date.now(), clearWatch = vi.fn();
+    const watchPosition = vi.fn((success: PositionCallback, _failure?: PositionErrorCallback, _options?: PositionOptions) => {
+      for (const accuracy of [900, 18]) success({coords: {latitude: 7.1193, longitude: -73.1227, accuracy}, timestamp} as GeolocationPosition);
+      return 7;
+    });
     vi.stubGlobal('window', { isSecureContext: true });
-    vi.stubGlobal('navigator', { geolocation: { getCurrentPosition } });
+    vi.stubGlobal('navigator', { geolocation: { watchPosition, clearWatch } });
 
     await expect(captureInstallationLocation()).resolves.toEqual({
-      latitude: 7.1193, longitude: -73.1227, accuracy: 18, capturedAt: '2026-10-26T15:30:00.000Z',
+      latitude: 7.1193, longitude: -73.1227, accuracy: 18, capturedAt: new Date(timestamp).toISOString(),
     });
-    expect(getCurrentPosition).toHaveBeenCalledOnce();
-    expect(getCurrentPosition.mock.calls[0]?.[2]).toEqual({ enableHighAccuracy: true, maximumAge: 0, timeout: 20_000 });
+    expect(watchPosition).toHaveBeenCalledOnce();
+    expect(clearWatch).toHaveBeenCalledExactlyOnceWith(7);
+    expect(watchPosition.mock.calls[0]?.[2]).toEqual({ enableHighAccuracy: true, maximumAge: 0, timeout: 20_000 });
   });
 
   it('no solicita ubicación desde un contexto inseguro', async () => {
-    const getCurrentPosition = vi.fn();
+    const watchPosition = vi.fn();
     vi.stubGlobal('window', { isSecureContext: false });
-    vi.stubGlobal('navigator', { geolocation: { getCurrentPosition } });
+    vi.stubGlobal('navigator', { geolocation: { watchPosition } });
     await expect(captureInstallationLocation()).rejects.toThrow(/HTTPS/);
-    expect(getCurrentPosition).not.toHaveBeenCalled();
+    expect(watchPosition).not.toHaveBeenCalled();
   });
 
   it('informa cuando el dispositivo no tiene acceso a ubicación', async () => {
@@ -73,7 +90,7 @@ describe('Capturas puntuales de ubicación para Instalaciones', () => {
   ])('convierte el error GPS %i en una explicación sin informar un guardado inexistente', async (code, message) => {
     vi.stubGlobal('window', { isSecureContext: true });
     vi.stubGlobal('navigator', { geolocation: {
-      getCurrentPosition: (_success: PositionCallback, failure: PositionErrorCallback) => failure({ code } as GeolocationPositionError),
+      clearWatch: vi.fn(), watchPosition: (_success: PositionCallback, failure: PositionErrorCallback) => failure({ code } as GeolocationPositionError),
     } });
     await expect(captureInstallationLocation()).rejects.toThrow(message);
   });
@@ -81,7 +98,7 @@ describe('Capturas puntuales de ubicación para Instalaciones', () => {
   it('rechaza una respuesta no numérica antes de construir la solicitud', async () => {
     vi.stubGlobal('window', { isSecureContext: true });
     vi.stubGlobal('navigator', { geolocation: {
-      getCurrentPosition: (success: PositionCallback) => success({
+      clearWatch: vi.fn(), watchPosition: (success: PositionCallback) => success({
         coords: { latitude: Number.NaN, longitude: -73, accuracy: 10 }, timestamp: Date.now(),
       } as GeolocationPosition),
     } });

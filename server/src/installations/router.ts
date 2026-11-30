@@ -4,6 +4,9 @@ import { ApiError } from '../errors.js';
 import { createInstallationSchema, evidenceParamsSchema, installationActionSchema, installationEvidenceSchema,
   installationListSchema, installationParamsSchema } from './schemas.js';
 import { createTeamSchema, updateTeamSchema } from './schemas.js';
+import { analyticsRange, installationAnalytics } from './analytics.js';
+import { progressPhotosSchema } from './schemas.js';
+import { saveProgressPhotos, getInstallationPhoto } from './service.js';
 import { changeInstallation, createInstallation, getInstallation, getInstallationEvidence,
   listInstallations, saveInstallationEvidence, listInstallationTeams, saveInstallationTeam,
   installationSchemaReady } from './service.js';
@@ -25,6 +28,9 @@ export function createInstallationsRouter(db:Database):Router {
     next();
   });
   router.get('/',async(req,res)=>{res.json(await listInstallations(db,req.auth!,installationListSchema.parse(req.query)));});
+  router.get('/analytics',async(req,res)=>{
+    res.json(await installationAnalytics(db,req.auth!,analyticsRange.parse(req.query)));
+  });
   router.get('/teams',async(req,res)=>{res.json(await listInstallationTeams(db,req.auth!));});
   router.post('/teams',async(req,res)=>{
     const result=await saveInstallationTeam(db,req.auth!,null,createTeamSchema.parse(req.body));
@@ -49,6 +55,16 @@ export function createInstallationsRouter(db:Database):Router {
     const {id}=installationParamsSchema.parse(req.params);
     const result=await saveInstallationEvidence(db,req.auth!,id,installationEvidenceSchema.parse(req.body));
     res.status(result.replayed?200:201).json(result);
+  });
+  router.post('/:id/progress',async(req,res)=>{
+    const {id}=installationParamsSchema.parse(req.params);
+    const result=await saveProgressPhotos(db,req.auth!,id,progressPhotosSchema.parse(req.body));
+    res.status(result.replayed?200:201).json(result);
+  });
+  router.get('/:id/photos/:evidenceId',async(req,res)=>{
+    const {id,evidenceId}=evidenceParamsSchema.parse(req.params);
+    const bytes=await getInstallationPhoto(db,req.auth!,id,evidenceId);
+    res.set({'Content-Type':'image/jpeg','Cache-Control':'private, no-store','X-Content-Type-Options':'nosniff'}).send(bytes);
   });
   router.get('/:id/evidence/:evidenceId',async(req,res)=>{
     const {id,evidenceId}=evidenceParamsSchema.parse(req.params);
