@@ -40,7 +40,7 @@ export async function listClients(db: Database, input: ListClientsInput): Promis
   items: PublicClient[]; page: number; pageSize: number; total: number;
 }> {
   // POSITION searches literal text, so %, _ and SQL-like text are not operators.
-  const filter = `($1 = '' OR position(lower($1) in lower(name)) > 0
+  const filter = `(to_jsonb(clients)->>'deleted_at') IS NULL AND ($1 = '' OR position(lower($1) in lower(name)) > 0
     OR position(lower($1) in lower(identification)) > 0
     OR position(lower($1) in lower(phone)) > 0)`;
   const count = await db.query<{ total: string | number }>(
@@ -58,7 +58,7 @@ export async function listClients(db: Database, input: ListClientsInput): Promis
 
 export async function getClient(db: Database, id: string): Promise<PublicClient> {
   const result = await db.query<ClientRow>(
-    'SELECT id, name, identification, phone, special_payment, created_at FROM clients WHERE id = $1', [id],
+    `SELECT id, name, identification, phone, special_payment, created_at FROM clients WHERE id = $1 AND (to_jsonb(clients)->>'deleted_at') IS NULL`, [id],
   );
   if (!result.rows[0]) throw new ApiError(404, 'CLIENT_NOT_FOUND', 'El cliente no existe.');
   return publicClient(result.rows[0]);
@@ -74,7 +74,7 @@ export async function listClientOrders(
 ) {
   return db.transaction(async tx => {
     await tx.exec('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY');
-    const client = (await tx.query<{ id: string }>('SELECT id FROM clients WHERE id=$1', [clientId])).rows[0];
+    const client = (await tx.query<{ id: string }>(`SELECT id FROM clients WHERE id=$1 AND (to_jsonb(clients)->>'deleted_at') IS NULL`, [clientId])).rows[0];
     if (!client) throw new ApiError(404, 'CLIENT_NOT_FOUND', 'El cliente no existe.');
 
     const administrative = isAdmin(auth.user.role);
@@ -139,7 +139,7 @@ export async function updateClient(
 ): Promise<PublicClient> {
   return db.transaction(async tx => {
     await requireCurrentActor(tx, auth, CLIENT_WRITE_ROLES);
-    const existing = await tx.query<ClientRow>('SELECT * FROM clients WHERE id = $1 FOR UPDATE', [id]);
+    const existing = await tx.query<ClientRow>(`SELECT * FROM clients WHERE id = $1 AND (to_jsonb(clients)->>'deleted_at') IS NULL FOR UPDATE`, [id]);
     const current = existing.rows[0];
     if (!current) throw new ApiError(404, 'CLIENT_NOT_FOUND', 'El cliente no existe.');
     const phone = input.phone ?? current.phone;
@@ -157,8 +157,8 @@ export async function deleteClient(db: Database, auth: AuthSession, id: string):
     await requireCurrentActor(tx, auth, ['ADMINMASTER', 'ADMIN_GENERAL']);
     const current = (await tx.query<{ id: string }>('SELECT id FROM clients WHERE id=$1 FOR UPDATE', [id])).rows[0];
     if (!current) throw new ApiError(404, 'CLIENT_NOT_FOUND', 'El cliente no existe.');
-    const orders = Number((await tx.query<{ count: string }>('SELECT count(*) AS count FROM orders WHERE client_id=$1', [id])).rows[0].count);
-    if (orders > 0) throw new ApiError(409, 'CLIENT_HAS_ORDERS', 'No se puede eliminar un cliente que tiene órdenes registradas.');
-    await tx.query('DELETE FROM clients WHERE id=$1', [id]);
+    const column = await tx.query(`SELECT 1 FROM pg_attribute WHERE attrelid='clients'::regclass AND attname='deleted_at' AND NOT attisdropped`);
+    if (!column.rows.length) throw new ApiError(503, 'CLIENT_DELETION_SETUP_REQUIRED', 'Para eliminar clientes falta aplicar la migración 020 en Supabase.');
+    await tx.query('UPDATE clients SET deleted_at=now(), updated_at=now() WHERE id=$1 AND deleted_at IS NULL', [id]);
   });
 }

@@ -64,7 +64,7 @@ export function ClientsPage() {
   if (!user?.active || !['ADMINMASTER', 'ADMIN_GENERAL', 'DISENO'].includes(user.role)) return <EmptyState title="Directorio administrativo" description="Este directorio está disponible para Administración y Diseño." />;
   const admin = isAdmin(user.role);
 
-  const rows = data.clients.map(client => {
+  const rows = data.clients.filter(client => !client.deletedAt).map(client => {
     const orders = data.orders.filter(order => order.clientId === client.id);
     return { ...client, orderCount: orders.length, balance: admin ? orders.reduce((total, order) => total + financials(order).balance, 0) : 0, activeCount: orders.filter(order => !['COMPLETED', 'INSTALLED'].includes(order.status)).length };
   });
@@ -103,7 +103,7 @@ export function ClientsPage() {
       </>}
     </Card>
     {editor && <ClientEditor key={editor === 'new' ? 'new' : editor.id} open client={editor === 'new' ? undefined : editor} onClose={() => setEditor(null)} onSaved={() => { toast(editor === 'new' ? 'Cliente creado.' : 'Cliente actualizado.'); setEditor(null); }} />}
-    <Modal open={Boolean(deleting)} onClose={() => { if (!deleteSaving) setDeleting(null); }} title="Eliminar cliente"><div className="stack"><p>¿Eliminar a <strong>{deleting?.name}</strong>? Esta acción solo se permite si el cliente no tiene órdenes registradas.</p>{deleteError && <p className="notice notice-warning" role="alert">{deleteError}</p>}<div className="actions ops-form-actions"><Button variant="secondary" onClick={() => setDeleting(null)} disabled={deleteSaving}>Cancelar</Button><Button variant="danger" onClick={() => void confirmDelete()} disabled={deleteSaving}><Trash2 size={16} /> {deleteSaving ? 'Eliminando…' : 'Eliminar cliente'}</Button></div></div></Modal>
+    <Modal open={Boolean(deleting)} onClose={() => { if (!deleteSaving) setDeleting(null); }} title="Eliminar cliente"><div className="stack"><p>¿Eliminar a <strong>{deleting?.name}</strong>? Se retirará del directorio y de la selección de nuevos trabajos. Sus órdenes, pagos y saldos se conservarán.</p>{deleteError && <p className="notice notice-warning" role="alert">{deleteError}</p>}<div className="actions ops-form-actions"><Button variant="secondary" onClick={() => setDeleting(null)} disabled={deleteSaving}>Cancelar</Button><Button variant="danger" onClick={() => void confirmDelete()} disabled={deleteSaving}><Trash2 size={16} /> {deleteSaving ? 'Eliminando…' : 'Eliminar cliente'}</Button></div></div></Modal>
   </div>;
 }
 
@@ -121,7 +121,7 @@ export function ClientDetailPage() {
   const [remoteOrders, setRemoteOrders] = useState<WorkOrder[] | null>(null);
   const [historyLoading, setHistoryLoading] = useState(false);
   const [historyError, setHistoryError] = useState('');
-  const client = data.clients.find(item => item.id === id);
+  const client = data.clients.find(item => item.id === id && !item.deletedAt);
   useEffect(() => {
     if (!usingApi || !id) { setRemoteOrders(null); setHistoryLoading(false); setHistoryError(''); return; }
     let active = true;
@@ -190,6 +190,6 @@ export function ClientDetailPage() {
       ]} rows={filtered.slice((safePage - 1) * 6, safePage * 6)} rowKey={order => order.id} renderCard={order => <div className="ops-mobile-record"><div className="ops-record-footer">{orderNumber(order)}<DocumentBadge type={order.documentType} /></div><p>{order.description}</p>{statusCell(order)}<div className="ops-mobile-record-stats"><span>{formatDate(order.createdAt)}</span>{admin && <span className="money">{formatCOP(financials(order).balance)} por cobrar</span>}</div></div>} />{admin ? <Pagination page={safePage} pageSize={6} total={filtered.length} onChange={setPage} /> : <div className="pagination"><p>Página <strong>{safePage}</strong></p><nav aria-label="Paginación del historial"><button className="icon-button" type="button" aria-label="Página anterior" disabled={safePage <= 1} onClick={() => setPage(safePage - 1)}><ArrowLeft size={16} /></button><button className="icon-button" type="button" aria-label="Página siguiente" disabled={safePage * 6 >= filtered.length} onClick={() => setPage(safePage + 1)}><ArrowRight size={16} /></button></nav></div>}</>}
     </Card>
     {editing && <ClientEditor open client={client} onClose={() => setEditing(false)} onSaved={() => { toast('Cliente actualizado.'); setEditing(false); }} />}
-    <Modal open={deleteOpen} onClose={() => { if (!deleteSaving) setDeleteOpen(false); }} title="Eliminar cliente"><div className="stack"><p>¿Eliminar a <strong>{client.name}</strong>? Esta acción solo se permite si el cliente no tiene órdenes registradas.</p>{deleteError && <p className="notice notice-warning" role="alert">{deleteError}</p>}<div className="actions ops-form-actions"><Button variant="secondary" onClick={() => setDeleteOpen(false)} disabled={deleteSaving}>Cancelar</Button><Button variant="danger" onClick={() => void confirmDelete()} disabled={deleteSaving}><Trash2 size={16} /> {deleteSaving ? 'Eliminando…' : 'Eliminar cliente'}</Button></div></div></Modal>
+    <Modal open={deleteOpen} onClose={() => { if (!deleteSaving) setDeleteOpen(false); }} title="Eliminar cliente"><div className="stack"><p>¿Eliminar a <strong>{client.name}</strong>? Se retirará del directorio y de la selección de nuevos trabajos. Sus órdenes, pagos y saldos se conservarán.</p>{deleteError && <p className="notice notice-warning" role="alert">{deleteError}</p>}<div className="actions ops-form-actions"><Button variant="secondary" onClick={() => setDeleteOpen(false)} disabled={deleteSaving}>Cancelar</Button><Button variant="danger" onClick={() => void confirmDelete()} disabled={deleteSaving}><Trash2 size={16} /> {deleteSaving ? 'Eliminando…' : 'Eliminar cliente'}</Button></div></div></Modal>
   </div>;
 }

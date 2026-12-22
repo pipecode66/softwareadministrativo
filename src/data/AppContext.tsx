@@ -30,7 +30,7 @@ interface AppContextValue {
   login: (email: string, password: string) => Promise<void>;
   logout: () => Promise<void>;
   changePassword: (currentPassword: string, newPassword: string) => Promise<void>;
-  createOrder: (input: OrderInput) => Promise<WorkOrder>; updateOrder: (id: string, input: OrderInput, expectedVersion?: number) => Promise<void>;
+  createOrder: (input: OrderInput) => Promise<WorkOrder>; updateOrder: (id: string, input: OrderInput, original?: WorkOrder) => Promise<void>;
   correctPayment: (orderId: string, paymentId: string, payment: PaymentCorrection, expectedVersion: number) => Promise<void>;
   deletePayment: (orderId: string, paymentId: string, expectedVersion: number) => Promise<void>;
   addPayment: (id: string, payment: NewPayment) => Promise<void>;
@@ -174,7 +174,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
         orderNotificationsReady.current,
       )) toast(message);
       setAccounts(users);
-      const mergedClients = [...new Map([...remoteOrders.clients, ...clients].map(client => [client.id, client])).values()];
+      // A directory request started before deletion can finish after it.
+      const deleted = dataRef.current.clients.filter(client => client.deletedAt);
+      const historical = remoteOrders.clients.filter(client => client.deletedAt);
+      const mergedClients = [...new Map([...remoteOrders.clients, ...clients, ...deleted, ...historical].map(client => [client.id, client])).values()];
       replaceData({ ...dataRef.current, users, clients: mergedClients, orders: remoteOrders.orders });
       orderNotificationsReady.current = true;
     } catch (error) {
@@ -246,11 +249,13 @@ export function AppProvider({ children }: { children: ReactNode }) {
       commit({ ...current, orders: [...current.orders, order] });
       return order;
     },
-    async updateOrder(id, input, expectedVersion) {
+    async updateOrder(id, input, original) {
       if (usingApi) {
         const order = dataRef.current.orders.find(item => item.id === id);
         if (!order) throw new Error('No encontramos esta orden.');
-        const updated = await remote(() => apiUpdateOrder(id, input, expectedVersion ?? order.version ?? 1));
+        const epoch = sessionEpoch.current;
+        const updated = await remote(() => apiUpdateOrder(id, input, original ?? order));
+        if (epoch !== sessionEpoch.current) return;
         replaceData({ ...dataRef.current, orders: dataRef.current.orders.map(item => item.id === id ? preserveCreator(item, updated) : item) });
         return;
       }
@@ -342,18 +347,23 @@ export function AppProvider({ children }: { children: ReactNode }) {
       const role = actor(current).role;
       if (!['ADMINMASTER', 'ADMIN_GENERAL', 'DISENO'].includes(role) && !(role === 'APOYO_COMERCIAL' && !id)) throw new Error('Tu perfil no puede realizar esta operación con clientes.');
       validateClient(input);
-      if (id && !current.clients.some(c => c.id === id)) throw new Error('No encontramos este cliente.');
+      if (id && !current.clients.some(c => c.id === id && !c.deletedAt)) throw new Error('No encontramos este cliente.');
       const existing = current.clients.find(c => c.id === id);
       const client: Client = { id: id || crypto.randomUUID(), name: input.name.trim(), identification: input.identification.trim(), phone: input.phone.trim(), specialPayment: Boolean(input.specialPayment), createdAt: existing?.createdAt || new Date().toISOString() };
       commit({ ...current, clients: id ? current.clients.map(c => c.id === id ? client : c) : [...current.clients, client] });
       return client;
     },
     async deleteClient(id) {
-      const current = latest();
-      if (!isAdmin(actor(current).role)) throw new Error('Solo Administración puede eliminar clientes.');
-      if (current.orders.some(order => order.clientId === id)) throw new Error('No se puede eliminar un cliente que tiene órdenes registradas.');
-      if (usingApi) await remote(() => apiDeleteClient(id));
-      commit({ ...current, clients:current.clients.filter(client => client.id !== id) });
+      if (usingApi) {
+        const epoch = sessionEpoch.current;
+        await remote(() => apiDeleteClient(id));
+        if (epoch !== sessionEpoch.current) return;
+      }
+      const current = usingApi ? dataRef.current : latest();
+      if (!usingApi && !isAdmin(actor(current).role)) throw new Error('Solo Administración puede eliminar clientes.');
+      const clients = current.clients.map(client => client.id === id ? { ...client, deletedAt: new Date().toISOString() } : client);
+      if (usingApi) replaceData({ ...current, clients });
+      else commit({ ...current, clients });
     },
     async saveUser(input, id) {
       if (usingApi) {

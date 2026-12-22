@@ -4,6 +4,10 @@
 
 Intermedios Gestión centraliza clientes, ventas, cartera y producción publicitaria para una sola sede y hasta 20 usuarios activos (cupo ampliado por el usuario el 20/11). Los roles son ADMINMASTER, ADMIN_GENERAL, APOYO_COMERCIAL, DISENO, IMPRESION, TALLER, INSTALADOR y ADMIN_INSTALADORES. Las fuentes de Downloads y el PDF son referencias de solo lectura; las instrucciones directas del usuario prevalecen.
 
+## Clientes y edición de órdenes
+
+Desde el 22/12, Administración y Adminmaster pueden eliminar clientes con o sin OT una vez aplicada la migración 020. La identidad se conserva en las OT y en cartera. Los formularios administrativos de edición vuelven a consultar la OT si se modificó mientras estaba abierta y aplican las correcciones sobre los datos vigentes. Se conserva la validación de saldos y la autorización administrativa.
+
 ## Instalaciones
 
 Para las funciones de campo entregadas el 30/11, consultar la sección «Operación de campo» de `docs/INSTALACIONES_PRODUCCION.md`. Instalaciones incorpora verificación de distancia al sitio, referencias y avances privados, impresión de fichas, comentarios de cierre y cortes de productividad. La activación de GPS del sitio y fotos necesita 018 y 019 respectivamente.

@@ -205,7 +205,7 @@ export async function apiCreateOrder(input: OrderInput, requestId: string): Prom
     ...(input.products ? { products: productFields(input.products) } : {}), requestId }) });
   return asOrder(body.order);
 }
-export async function apiUpdateOrder(id: string, input: OrderInput, expectedVersion: number): Promise<WorkOrder> {
+async function patchOrder(id: string, input: OrderInput, expectedVersion: number): Promise<WorkOrder> {
   const body = await request<{ order: RestrictedOrder }>(`/orders/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify({ ...orderFields(input),
     ...(input.products ? { products: productFields(input.products) } : {}),
     ...(input.documentType === 'FACT' && input.invoiceReference !== undefined ? { invoiceReference: input.invoiceReference } : {}),
@@ -214,6 +214,82 @@ export async function apiUpdateOrder(id: string, input: OrderInput, expectedVers
 }
 export type NewPayment = { date: string; amount: number; method: Exclude<PaymentMethod, 'LEGACY'> };
 export type PaymentCorrection = { date: string; amount: number; method: PaymentMethod };
+// Reapply only the fields edited in this form to the latest server snapshot.
+function reapplyOrderEdit(original: WorkOrder, input: OrderInput, current: WorkOrder): OrderInput {
+  const merged = { ...input };
+  function retain<K extends keyof OrderInput & keyof WorkOrder>(field: K) {
+    if (JSON.stringify(original[field] ?? null) === JSON.stringify(input[field] ?? null)) {
+      Object.assign(merged, { [field]: current[field] });
+    }
+  }
+  retain('clientId'); retain('category'); retain('requiresInstallation');
+  if (input.documentType === original.documentType) {
+    retain('documentType'); retain('invoiceReference');
+    retain('reteFuente'); retain('reteIva'); retain('ica');
+  }
+  if (!input.products) {
+    retain('description'); retain('value'); retain('route'); retain('printing');
+    return merged;
+  }
+  const normalizeProducts = (rows: OrderProduct[]) => productFields(rows.map(product => ({
+    ...product, unitValue: product.unitValue ?? 0,
+  })))!;
+  const before = normalizeProducts(original.products ?? []);
+  const edited = productFields(input.products)!;
+  const latest = normalizeProducts(current.products ?? []);
+  const products: OrderProductInput[] = [];
+  for (const product of latest) {
+    const initial = before.find(row => row.id === product.id);
+    if (!initial) { products.push(product); continue; }
+    const change = edited.find(row => row.id === product.id);
+    if (!change) continue; // Removed intentionally in this form.
+    for (const key of ['description','quantity','unitValue','materials','activities'] as const) {
+      if (JSON.stringify(change[key]) !== JSON.stringify(initial[key])) Object.assign(product, { [key]: change[key] });
+    }
+    products.push(product);
+  }
+  for (const product of edited) {
+    if (!product.id) products.push(product);
+    else if (!latest.some(row => row.id === product.id) &&
+      JSON.stringify(product) !== JSON.stringify(before.find(row => row.id === product.id))) {
+      throw new Error(`El producto «${product.description}» fue retirado de la OT mientras lo editabas.`);
+    }
+  }
+  merged.products = products;
+  merged.description = products.map((product,index) => `${index+1}. ${product.description}`).join('\n');
+  merged.value = products.reduce((sum,product) => {
+    const printing = product.activities.find(activity => activity.area === 'PRINTING');
+    const completed = current.products?.find(row => row.id === product.id)?.activities
+      .some(activity => activity.area === 'PRINTING' && activity.status === 'COMPLETED');
+    const laser = completed && printing?.printingType === 'LASER' ? (printing.laserMinutes ?? 0) * 1000 : 0;
+    return sum + product.quantity * product.unitValue + laser;
+  },0);
+  const areas = new Set(products.flatMap(product => product.activities.map(activity => activity.area)));
+  const printing = areas.has('PRINTING'), workshop = areas.has('WORKSHOP');
+  if (areas.has('EXTERNAL')) merged.route = printing || workshop ? 'MULTI_AREA' : 'EXTERNO';
+  else if (printing) merged.route = workshop ? 'PRINT_WORKSHOP' : 'PRINT_ONLY';
+  else merged.route = workshop ? 'WORKSHOP_ONLY' : 'MULTI_AREA';
+  return merged;
+}
+
+export async function apiUpdateOrder(id: string, input: OrderInput, original: WorkOrder): Promise<WorkOrder> {
+  const session = sessionRevision;
+  let version = original.version ?? 1;
+  let changes = input;
+  for (let attempt = 0; ; attempt++) {
+    try { return await patchOrder(id, changes, version); }
+    catch (error) {
+      if (!(error instanceof ApiRequestError) || error.code !== 'ORDER_EDIT_RETRY' || attempt >= 3) throw error;
+    }
+    const { order } = await request<{ order: RestrictedOrder }>(`/orders/${encodeURIComponent(id)}`);
+    const current = asOrder(order);
+    if (input.products) current.products = (await apiWorkOrder(id)).products;
+    if (session !== sessionRevision) throw new Error('La sesión cambió durante el guardado.');
+    changes = reapplyOrderEdit(original, input, current);
+    version = current.version!;
+  }
+}
+
 export async function apiCorrectPayment(orderId: string, paymentId: string, payment: PaymentCorrection, expectedVersion: number): Promise<WorkOrder> {
   const body = await request<{ order: RestrictedOrder }>(`/orders/${encodeURIComponent(orderId)}/payments/${encodeURIComponent(paymentId)}`, {
     method: 'PATCH', body: JSON.stringify({ ...payment, expectedVersion }),

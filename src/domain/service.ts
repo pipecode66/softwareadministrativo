@@ -6,7 +6,7 @@ export function validateInput(data: AppData, input: OrderInput, exceptId?: strin
   assert(Number.isSafeInteger(input.number) && (input.number > 0 || Boolean(input.products) && !exceptId && input.number === 0), 'El número de OT debe ser un entero mayor que cero.');
   assert(input.number === 0 || !data.orders.some(o => o.number === input.number && o.id !== exceptId), 'Ya existe una orden con ese número de OT.');
   const client = data.clients.find(c => c.id === input.clientId);
-  assert(client, 'Selecciona un cliente registrado.');
+  assert(client && (!client.deletedAt || data.orders.some(order => order.id === exceptId && order.clientId === client.id)), 'Selecciona un cliente registrado.');
   if (input.documentType === 'FACT') assert(client.identification.trim(), 'El cliente de una FACT necesita identificación.');
   assert(input.description.trim().length > 0, 'La descripción del trabajo es obligatoria.');
   const deferredLaserValue = input.documentType === 'FACT' && Boolean(input.products?.length) && input.value === 0 && input.products!.every(product => {

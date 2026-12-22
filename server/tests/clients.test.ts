@@ -390,7 +390,7 @@ describe('Clientes: validación y límites', () => {
     expect([400, 422]).toContain((await patch('not-a-uuid', { name: 'Inválido' })).status);
   });
 
-  it('Admin Master elimina clientes sin órdenes y protege los que tienen historial', async () => {
+  it('Admin Master retira clientes con o sin órdenes y conserva su historial', async () => {
     const disposable = await post({ name: 'Cliente sin órdenes' });
     expect((await remove(disposable.body.client.id)).status).toBe(204);
     expect((await get(`/clients/${disposable.body.client.id}`)).status).toBe(404);
@@ -402,10 +402,15 @@ describe('Clientes: validación y límites', () => {
       VALUES ($1,$2,'Trabajo existente',10000,'REM','Otras','WORKSHOP_ONLY',false,
         'NEW',$3,$4,$5,'NEW',0,0,0)
     `, [randomUUID(), protectedClient.body.client.id, admin.user.id, randomUUID(), 'b'.repeat(64)]);
-    const refused = await remove(protectedClient.body.client.id);
-    expect(refused.status).toBe(409);
-    expect(refused.body.error.code).toBe('CLIENT_HAS_ORDERS');
-    expect((await get(`/clients/${protectedClient.body.client.id}`)).status).toBe(200);
+    const id = protectedClient.body.client.id;
+    expect((await remove(id)).status).toBe(204);
+    expect((await remove(id)).status).toBe(204);
+    expect((await get(`/clients/${id}`)).status).toBe(404);
+    expect((await patch(id,{name:'Cambio'})).status).toBe(404);
+    expect((await get('/clients?q=Cliente')).body.total).toBe(0);
+    const orders = await get('/orders');
+    expect(orders.body.items[0].clientId).toBe(id);
+    expect(orders.body.clients[0]).toMatchObject({id,name:'Cliente con orden',deletedAt:expect.any(String)});
   });
 
   it('la base de datos también rechaza nombres vacíos y campos sobredimensionados', async () => {

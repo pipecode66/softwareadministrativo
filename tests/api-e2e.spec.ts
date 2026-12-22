@@ -128,6 +128,37 @@ test('sesión real crea cliente y OT compuesta con abono y cálculo FACT', async
   });
   await expect(page).toHaveURL(/\/orders\/[\w-]+$/);
   await expect(page.getByText('REM', { exact: true }).first()).toBeVisible();
+
+  await page.goto('/clients');
+  await page.getByRole('button', { name: 'Eliminar Cliente integración API' }).click();
+  await page.getByRole('dialog').getByRole('button', { name: 'Eliminar cliente' }).click();
+  await expect(page.getByText('Cliente eliminado.', { exact:true })).toBeVisible();
+  await page.reload();
+  await expect(page.getByRole('button', {name:'Nuevo cliente'})).toBeVisible();
+  await expect(page.getByText('Cliente integración API', {exact:true})).toHaveCount(0);
+  const url = `/orders/${payload.order.id}/edit`;
+  await page.goto(url);
+  const description = page.getByLabel('Descripción del producto *');
+  await expect(description).toHaveValue('Aviso compuesto de integración');
+  await description.fill('Descripción corregida por Administración');
+  const second = await page.context().newPage();
+  await second.goto(url);
+  await expect(second.getByLabel('Descripción del producto *')).toHaveValue('Aviso compuesto de integración');
+  await second.getByLabel('Largo (m)').fill('4');
+  await second.getByRole('button', {name:'Guardar cambios',exact:true}).click();
+  await expect(second).toHaveURL(/\/orders\/[\w-]+$/);
+  await second.close();
+  await page.getByRole('button', {name:'Guardar cambios',exact:true}).click();
+  await expect(page.getByText('Orden editada correctamente.',{exact:true})).toBeVisible();
+  await expect(page).toHaveURL(/\/orders\/[\w-]+$/);
+  const saved = await (await page.request.get(`/api/v1/work/orders/${payload.order.id}`)).json();
+  expect(saved.products[0]).toMatchObject({description:'Descripción corregida por Administración', materials:[{length:4}]});
+  const detail = await (await page.request.get(`/api/v1/orders/${payload.order.id}`)).json();
+  expect(detail.order.financials.balance).toBe(500000);
+  expect(detail.client.name).toBe('Cliente integración API');
+  await page.goto('/orders/new');
+  await page.getByRole('combobox', {name:'Buscar y seleccionar cliente *'}).fill('NIT-E2E-2026');
+  await expect(page.getByText('No se encontraron clientes.')).toBeVisible();
 });
 
 test('corte láser registra minutos, exige el tiempo y actualiza base e IVA', async ({ page }) => {

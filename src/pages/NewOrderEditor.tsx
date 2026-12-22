@@ -90,10 +90,10 @@ export function NewOrderEditor({ initialClientId, existing }: { initialClientId:
   const draftEnabledRef = useRef(true);
   const draftLoadedRef = useRef(false);
   const productsLoadedRef = useRef(false);
-  const editVersion = useRef(existing?.version);
+  const original = useRef(existing);
   const draftPayloadRef = useRef<OrderFormDraft | null>(null);
   const pendingDraftSaveRef = useRef<Promise<unknown>>(Promise.resolve());
-  const client = data.clients.find(item => item.id === clientId);
+  const client = data.clients.find(item => item.id === clientId && (!item.deletedAt || existing?.clientId === item.id));
   const base = roundMoney(products.reduce((sum, product) => sum + lineValue(product) +
     (product.printing && product.printingType === 'LASER' && product.printingCompleted ? (Number(product.laserMinutes) || 0)*1000 : 0), 0));
   const laserOnlyDeferred = documentType === 'FACT' && base === 0 && products.every(product =>
@@ -112,7 +112,7 @@ export function NewOrderEditor({ initialClientId, existing }: { initialClientId:
   const route = routeFor(products);
   const designerCreatorId = !existing && user?.role === 'DISENO' ? user.id : undefined;
   const clientTerm = normalize(clientQuery.trim());
-  const filteredClients = data.clients.filter(item => !clientTerm || normalize(`${item.name} ${item.identification} ${item.phone}`).includes(clientTerm));
+  const filteredClients = data.clients.filter(item => !item.deletedAt && (!clientTerm || normalize(`${item.name} ${item.identification} ${item.phone}`).includes(clientTerm)));
   const designers = [...new Map([
     ...data.users.filter(person => person.role === 'DISENO' && person.active).map(person => ({ id: person.id, name: person.name })),
     ...remoteDesigners,
@@ -132,7 +132,7 @@ export function NewOrderEditor({ initialClientId, existing }: { initialClientId:
 
   useEffect(() => {
     if (!clientId || clientQuery) return;
-    const selected = data.clients.find(item => item.id === clientId);
+    const selected = data.clients.find(item => item.id === clientId && (!item.deletedAt || existing?.clientId === item.id));
     if (selected) setClientQuery(selected.name);
   }, [clientId, clientQuery, data.clients]);
 
@@ -204,7 +204,10 @@ export function NewOrderEditor({ initialClientId, existing }: { initialClientId:
     }));
     if (!usingApi) { setProducts(toDraft(existing.products || [])); setLoadingProducts(false); productsLoadedRef.current = true; return; }
     void apiWorkOrder(existing.id).then(result => {
-      if (active) { setProducts(toDraft(result.products)); setLoadingProducts(false); productsLoadedRef.current = true; }
+      if (active && original.current) {
+        original.current = { ...original.current, products: result.products };
+        setProducts(toDraft(result.products)); setLoadingProducts(false); productsLoadedRef.current = true;
+      }
     }).catch(reason => {
       if (active) { setError(reason instanceof Error ? reason.message : 'No fue posible cargar los productos de la OT.'); setLoadingProducts(false); }
     });
@@ -293,7 +296,7 @@ export function NewOrderEditor({ initialClientId, existing }: { initialClientId:
     event.preventDefault();
     if (saving) return;
     const issue = validate();
-    if (issue) { setError(issue); requestAnimationFrame(() => errorRef.current?.focus()); return; }
+    if (issue) { setError(existing ? `La orden no se pudo editar por: ${issue}` : issue); requestAnimationFrame(() => errorRef.current?.focus()); return; }
     const orderProducts = products.map(product => ({
       ...(product.id ? { id: product.id } : {}),
       description: product.description.trim(), quantity: Number(product.quantity), unitValue: moneyInput(product.unitValue),
@@ -313,8 +316,8 @@ export function NewOrderEditor({ initialClientId, existing }: { initialClientId:
     setSaving(true); setError('');
     try {
       if (existing) {
-        await updateOrder(existing.id, input, editVersion.current);
-        toast('Los cambios de la OT fueron guardados.');
+        await updateOrder(existing.id, input, original.current);
+        toast('Orden editada correctamente.');
         pageMemory.forget(`/orders/${existing.id}/edit`);
         navigate(`/orders/${existing.id}`);
       } else {
@@ -329,7 +332,8 @@ export function NewOrderEditor({ initialClientId, existing }: { initialClientId:
         navigate(user?.role === 'APOYO_COMERCIAL' ? '/orders/new' : `/orders/${created.id}`, { replace: user?.role === 'APOYO_COMERCIAL' });
       }
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : 'No fue posible guardar la OT.');
+      const message = reason instanceof Error ? reason.message : 'No fue posible guardar la OT.';
+      setError(existing ? `La orden no se pudo editar por: ${message}` : message);
       requestAnimationFrame(() => errorRef.current?.focus());
     } finally { setSaving(false); }
   }

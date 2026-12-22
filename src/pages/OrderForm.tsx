@@ -47,7 +47,7 @@ export function OrderFormPage() {
 
 function OrderEditor({ existing, initialClientId }: { existing?: WorkOrder; initialClientId: string }) {
   const pageMemory = usePageMemory();
-  const editVersion = useRef(existing?.version);
+  const original = useRef(existing);
   const { data, user, createOrder, saveClient, updateOrder, toast } = useApp();
   const navigate = useNavigate();
   const [values, setValues] = useState<FormValues>(() => initialValues(existing, initialClientId));
@@ -114,6 +114,7 @@ function OrderEditor({ existing, initialClientId }: { existing?: WorkOrder; init
     if (saving) return;
     const nextErrors = validate();
     if (Object.keys(nextErrors).length) {
+      if (existing) nextErrors.general = `La orden no se pudo editar por: ${nextErrors.general || Object.values(nextErrors)[0]}`;
       setErrors(nextErrors);
       requestAnimationFrame(() => errorRef.current?.focus());
       return;
@@ -128,8 +129,8 @@ function OrderEditor({ existing, initialClientId }: { existing?: WorkOrder; init
     setSaving(true);
     try {
       if (existing) {
-        await updateOrder(existing.id, input, editVersion.current);
-        toast('Los cambios de la orden fueron guardados.');
+        await updateOrder(existing.id, input, original.current);
+        toast('Orden editada correctamente.');
         pageMemory.forget(`/orders/${existing.id}/edit`);
         navigate(`/orders/${existing.id}`);
       } else {
@@ -139,7 +140,8 @@ function OrderEditor({ existing, initialClientId }: { existing?: WorkOrder; init
         navigate(`/orders/${order.id}`);
       }
     } catch (error) {
-      setErrors({ general: error instanceof Error ? error.message : 'No fue posible guardar la orden.' });
+      const message = error instanceof Error ? error.message : 'No fue posible guardar la orden.';
+      setErrors({ general: existing ? `La orden no se pudo editar por: ${message}` : message });
       requestAnimationFrame(() => errorRef.current?.focus());
     } finally { setSaving(false); }
   }
@@ -156,7 +158,7 @@ function OrderEditor({ existing, initialClientId }: { existing?: WorkOrder; init
           <div className="order-section-heading"><span>01</span><h2>Cliente y número de orden</h2></div>
           <div className="form-grid">
             <Field label="Número de OT" htmlFor="ot-number" hint="Automático desde 1. Se asigna al guardar y no puede editarse."><input className="input" id="ot-number" value={existing ? String(existing.number) : 'Asignado al guardar'} readOnly /></Field>
-            <Field label="Cliente / Razón social *" htmlFor="ot-client"><select className="select" id="ot-client" value={values.clientId} onChange={event => change('clientId', event.target.value)} required {...attrs('clientId')}><option value="">Selecciona un cliente</option>{data.clients.map(client => <option key={client.id} value={client.id}>{client.name} · {client.identification}</option>)}</select>{errorFor('clientId')}</Field>
+            <Field label="Cliente / Razón social *" htmlFor="ot-client"><select className="select" id="ot-client" value={values.clientId} onChange={event => change('clientId', event.target.value)} required {...attrs('clientId')}><option value="">Selecciona un cliente</option>{data.clients.filter(client => !client.deletedAt || client.id === existing?.clientId).map(client => <option key={client.id} value={client.id}>{client.name} · {client.identification}</option>)}</select>{errorFor('clientId')}</Field>
           </div>
           {selectedClient && <div className="order-client-selected"><div><strong>{selectedClient.name}</strong><span>{selectedClient.identification} · {selectedClient.phone || 'Sin teléfono registrado'}</span></div><Check size={18} /></div>}
           {admin && <div className="order-client-actions"><Link className="link" to="/clients">Consultar directorio de clientes <ArrowRight size={15} /></Link><button type="button" className="link" onClick={() => setNewClientOpen(value => !value)}>{newClientOpen ? 'Cancelar nuevo cliente' : 'Nuevo cliente'}</button></div>}

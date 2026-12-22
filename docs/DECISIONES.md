@@ -91,6 +91,9 @@
 77. La programación admite una referencia visual opcional. Cada solicitud de avance tiene un montaje privado de una a seis fotos enviado por un integrante en sitio. Administración puede imprimir la ficha con las fotos desde Gestionar. Los integrantes distintos del líder pueden registrar comentarios de cierre después de su salida. Como criterio de privacidad, el contenido queda visible para su autor y Administración. El cierre del líder y la entrega de avances conservan sus propias evidencias.
 78. Los cortes de productividad usan fechas inclusivas de Bogotá. Administración consulta el total y el desglose por participante; cada instalador, su propio rendimiento. Se cuentan por separado OT con actividad, OT con cierre y visitas cerradas. El tiempo efectivo suma sólo los intervalos de cada trabajador que coinciden con el corte y la puntualidad se evalúa con el horario de la visita correspondiente.
 
+79. El 22/12 se habilita eliminar clientes con o sin órdenes para ADMINMASTER y ADMIN_GENERAL. Se retiran del directorio y de la selección para nuevas OT. Se conserva su identidad en los trabajos existentes, que pueden editarse y cobrarse. La migración 020 agrega la fecha de eliminación.
+80. La edición administrativa de OT incorpora automáticamente los cambios concurrentes al guardar. La última edición prevalece en los campos modificados por ambos usuarios. Los pagos y estados se validan con los registros actuales. Los errores de guardado indican la causa y conservan el formulario.
+
 ## Decisiones sustituidas
 
 - La regla del 15/09 que sumaba retenciones al cobrable fue sustituida por la solicitud del 20/09 para nuevas FACT. Solo se conserva como LEGACY para datos previos.

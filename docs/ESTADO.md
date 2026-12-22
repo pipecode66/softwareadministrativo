@@ -1,8 +1,12 @@
 # Estado de continuidad
 
-Actualizado: 2026-11-30.
+Actualizado: 2026-12-22.
 
 ## Estado actual
+
+**22/12 — Clientes y edición de OT.** Se corrigió el acceso accidental al almacenamiento local al eliminar clientes desde la API. Administración y Adminmaster retiran clientes con o sin OT del directorio y de nuevas ventas. Se conserva el vínculo histórico para editar y cobrar lo ya registrado. Pendiente aplicar manualmente `server/migrations/020_client_deletion.sql` en Supabase. No se eliminó ningún cliente real. La edición de OT ante una versión anterior incorpora los últimos datos y reintenta automáticamente hasta tres veces. Si dos personas cambian el mismo campo prevalece la última edición, con materiales y actividades tratados como listas por producto. Se informa el resultado o la causa del error. No se omiten controles de pagos ni permisos.
+
+Archivos principales: servicios de clientes y órdenes, `src/data/{AppContext.tsx,api.ts}`, dominio, directorio, editores de OT, detalle, cartera, pruebas de clientes y `tests/api-e2e.spec.ts`. Verificados builds, 222 pruebas frontend y 183 de clientes/órdenes. El primer recorrido con Vite dev agotó el tiempo al cargar login. Con la compilación de producción en Vite preview, API y PGlite aislada pasó el recorrido de eliminación con abono, recarga del directorio, edición desde dos pestañas conservando medidas, descripción y saldo, y exclusión en nuevas OT. Para retomar: `git status --short --branch`, consultar `git log -1` y comprobar si 020 ya fue aplicada. La autorización de publicación en main sigue vigente.
 
 **Instalaciones — entrega del 30/11.** Administración puede programar con una referencia visual, pedir montajes fotográficos y guardar o imprimir la ficha de la instalación desde Gestionar. El equipo puede responder cada solicitud con hasta seis fotos. Cada participante distinto del líder puede dejar un comentario de cierre después de marcar su salida, incluso tras el cierre del líder. El contenido del comentario queda para su autor y los perfiles de gestión. El rendimiento histórico permite día, quincena, mes, trimestre, año y rango. Distingue trabajos y visitas, suma tiempo efectivo por persona y mide puntualidad contra la programación de cada visita.
 

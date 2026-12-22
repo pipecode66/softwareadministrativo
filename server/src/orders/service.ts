@@ -153,8 +153,9 @@ function inputParams(input: OrderInput): unknown[] {
   return [input.clientId, input.description, input.value, input.documentType, input.category, input.route, input.requiresInstallation,
     input.printing?.material ?? null, input.printing?.length ?? null, input.printing?.width ?? null, input.reteFuente, input.reteIva, input.ica];
 }
-async function checkClient(tx: SqlConnection, id: string, documentType?: string) {
-  const client = (await tx.query<{ identification:string; special_payment:boolean }>('SELECT identification,special_payment FROM clients WHERE id = $1', [id])).rows[0];
+async function checkClient(tx: SqlConnection, id: string, documentType?: string, currentClientId?: string) {
+  const client = (await tx.query<{ identification:string; special_payment:boolean }>(
+    `SELECT identification,special_payment FROM clients WHERE id = $1 AND (id=$2 OR (to_jsonb(clients)->>'deleted_at') IS NULL)`, [id,currentClientId ?? null])).rows[0];
   if (!client) throw new ApiError(400, 'CLIENT_NOT_FOUND', 'Selecciona un cliente registrado.', 'clientId');
   if (documentType === 'FACT' && !client.identification.trim()) throw new ApiError(400, 'CLIENT_IDENTIFICATION_REQUIRED', 'El cliente de una FACT necesita identificación.', 'clientId');
   return client;
@@ -232,7 +233,9 @@ export async function editOrder(db: Database, auth: AuthSession, id: string, inp
   return db.transaction(async tx => {
     const actor = await requireCurrentActor(tx, auth, admins);
     const row = await lockedOrder(tx, id);
-    checkVersion(row, input.expectedVersion);
+    if (row.version !== input.expectedVersion) {
+      throw new ApiError(409, 'ORDER_EDIT_RETRY', 'La orden recibió otro cambio durante el guardado. Intenta guardar nuevamente.');
+    }
     const completedOrderEdit = ['COMPLETED','PENDING_INSTALLATION','INSTALLED'].includes(row.status);
     const existingComposite = (await tx.query<{ composite: boolean }>(
       'SELECT coalesce(bool_or(NOT is_legacy),false) AS composite FROM order_products WHERE order_id=$1', [id])).rows[0]?.composite;
@@ -240,7 +243,7 @@ export async function editOrder(db: Database, auth: AuthSession, id: string, inp
     if (row.status === 'IN_PRODUCTION' && !input.products) throw conflict('La orden compuesta requiere productos para editarse.');
     if (input.initialPayment) throw new ApiError(400, 'INITIAL_PAYMENT_EDIT', 'Los abonos se registran en pagos, no en edición de OT.', 'initialPayment');
     const workChanges = input.products ? await productChanges(tx,id,input.products) : [];
-    const client = await checkClient(tx, input.clientId, input.documentType);
+    const client = await checkClient(tx, input.clientId, input.documentType, row.client_id);
     const payments = await paymentsOf(tx, id);
     const normalized = normalizedInput(input, row);
     const money = financials({ value: String(normalized.value), document_type: normalized.documentType,
@@ -536,10 +539,14 @@ export async function listOrders(db: Database, auth: AuthSession, input: ListQue
     const payments = isAdmin(auth.user.role) && ids.length ? (await tx.query<PaymentRow>(`SELECT p.*,recorder.name AS recorded_by_name
       FROM payments p LEFT JOIN users recorder ON recorder.id=p.recorded_by
       WHERE p.order_id=ANY($1::uuid[]) ORDER BY p.date,p.recorded_at,p.id`, [ids])).rows : [];
-    const clientRows = ids.length ? (await tx.query<{ id:string; name:string; created_at:Date|string }>('SELECT DISTINCT c.id,c.name,c.created_at FROM clients c JOIN orders o ON o.client_id=c.id WHERE o.id=ANY($1::uuid[])', [ids])).rows : [];
+    const clientRows = ids.length ? (await tx.query<{ id:string; name:string; created_at:Date|string; deleted_at:string|null; identification:string; phone:string; special_payment:boolean }>(
+      `SELECT DISTINCT c.id,c.name,c.created_at,to_jsonb(c)->>'deleted_at' AS deleted_at,c.identification,c.phone,c.special_payment
+       FROM clients c JOIN orders o ON o.client_id=c.id WHERE o.id=ANY($1::uuid[])`, [ids])).rows : [];
     return { items: rows.map(row => orderDto(row, payments.filter(p => p.order_id===row.id), auth.user.role,
       row.created_by === auth.user.id)), page: input.page, pageSize: input.pageSize, total,
-      clients: clientRows.map(c => ({ id:c.id,name:c.name,identification:'',phone:'',createdAt:new Date(c.created_at).toISOString() })) };
+      clients: clientRows.map(c => ({ id:c.id,name:c.name,identification:'',phone:'',createdAt:new Date(c.created_at).toISOString(),
+        ...(c.deleted_at ? { deletedAt:c.deleted_at } : {}),
+        ...(c.deleted_at && isAdmin(auth.user.role) ? { identification:c.identification,phone:c.phone,specialPayment:c.special_payment } : {}) })) };
   });
 }
 
