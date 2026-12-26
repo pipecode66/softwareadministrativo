@@ -90,6 +90,25 @@ beforeEach(async () => {
 afterAll(async () => { await db?.close(); });
 
 describe('Clientes: registros persistidos y búsqueda', () => {
+  it('devuelve una revisión estable que cambia al crear, editar y eliminar clientes', async () => {
+    async function revision() {
+      const res = await get('/revision');
+      expect(res.status).toBe(200);
+      expect(res.body).toEqual({ revision: expect.stringMatching(/^[a-f0-9]{32}$/) });
+      return res.body.revision;
+    }
+    const start = await revision();
+    expect(await revision()).toBe(start);
+    const { id } = (await post({ name: 'Cliente nuevo' })).body.client;
+    const created = await revision();
+    expect(created).not.toBe(start);
+    await patch(id, { name: 'Otro nombre', phone: '3001234567' });
+    const edited = await revision();
+    expect(edited).not.toBe(created);
+    await remove(id);
+    expect(await revision()).not.toBe(edited);
+  });
+
   it('crea, consulta y actualiza un cliente con un DTO compatible con el frontend', async () => {
     const created = await post({ name: '  Cliente Central  ', identification: '  NIT 900123456  ', phone: '  +57 300 123 4567  ' });
     expect(created.status).toBe(201);

@@ -1,3 +1,4 @@
+import { pollVisible } from '../data/poll';
 import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { ArrowRight, CheckCircle2, ClipboardCheck, Hammer, MapPin, Plus, Printer, Workflow } from 'lucide-react';
@@ -31,8 +32,8 @@ function DesignerLoadPanel() {
       }
     }
     void refresh();
-    const timer = window.setInterval(() => void refresh(), 10_000);
-    return () => { active = false; window.clearInterval(timer); };
+    const stop = pollVisible(refresh, 10_000);
+    return () => { active = false; stop(); };
   }, []);
   return <Card className="ops-designer-load"><div className="ops-activity-header"><div><span className="eyebrow">Distribución de trabajo</span><h2>Carga de Diseño</h2><p className="muted">Actividades asignadas, pendientes y en proceso por diseñador.</p></div><Link className="link ops-detail-link" to="/design">Abrir bandeja <ArrowRight size={14} /></Link></div>
     {error && <p className="notice notice-warning" role="alert">{error}</p>}

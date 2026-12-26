@@ -1,3 +1,4 @@
+import { pollVisible } from '../data/poll';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { ArrowRight, CalendarClock, Camera, CheckCircle2, ClipboardCheck, Clock3, Coffee, History, MapPin, MessageSquare, Navigation, Pause, Play, Plus, RefreshCw, ShieldCheck, UserRound, UsersRound, Wifi, WifiOff } from 'lucide-react';
@@ -121,8 +122,8 @@ function ConnectedInstallations() {
       finally { fetching = false; if (active) setLoading(false); }
     }
     void load();
-    const timer = window.setInterval(() => { if (navigator.onLine) void load(); }, 15_000);
-    return () => { active = false; window.clearInterval(timer); };
+    const stop = pollVisible(load, 15_000);
+    return () => { active = false; stop(); };
   }, [query, status, installerId, page, revision, user?.id]);
   useEffect(() => {
     if (!admin) return;

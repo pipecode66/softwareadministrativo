@@ -10,6 +10,8 @@ import {
 } from './api';
 import type { BulkPaymentResult, CertificateReport, MaterialReport, NewPayment, PaymentCorrection, PortfolioReport, SalesReport } from './api';
 import { orderArrivalMessages } from './orderNotifications';
+import { request } from './api';
+import { pollVisible } from './poll';
 import { LOCAL_REVIEW_PASSWORD } from './seed';
 import { parseData, readData, SESSION_KEY, STORAGE_KEY, writeData } from './repository';
 
@@ -96,7 +98,26 @@ export function AppProvider({ children }: { children: ReactNode }) {
   }, []);
   useEffect(() => {
     if (!usingApi || !sessionUser || sessionUser.mustChangePassword) return;
-    void refreshData().catch(() => { /* The visible error is set by refreshData. */ });
+    if (['INSTALADOR', 'ADMIN_INSTALADORES'].includes(sessionUser.role)) {
+      void refreshData().catch(() => {});
+      return;
+    }
+    let active = true, loading = false;
+    let previous: string | undefined;
+    async function sync() {
+      if (loading) return;
+      loading = true;
+      try {
+        // Read before fetching so a concurrent change is picked up on the next check.
+        const marker = await remote(() => request<{ revision: string }>('/revision')).catch(() => null);
+        if (!active || (marker?.revision && marker.revision === previous)) return;
+        await refreshData();
+        previous = marker?.revision;
+      } catch { previous = undefined; } finally { loading = false; }
+    }
+    void sync();
+    const stop = pollVisible(sync, 10000);
+    return () => { active = false; stop(); };
   }, [sessionUser?.id, sessionUser?.role, sessionUser?.mustChangePassword]);
   function replaceData(next: AppData) { dataRef.current = next; setData(next); }
   function acceptSession(current: User | null) {
@@ -185,11 +206,6 @@ export function AppProvider({ children }: { children: ReactNode }) {
       throw error;
     } finally { if (epoch === sessionEpoch.current) setDataLoading(false); }
   }
-  useEffect(() => {
-    if (!usingApi || !sessionUser || sessionUser.mustChangePassword) return;
-    const timer = window.setInterval(() => { void refreshData().catch(() => { /* Keep the current data if polling fails. */ }); }, 10000);
-    return () => window.clearInterval(timer);
-  }, [sessionUser?.id, sessionUser?.role, sessionUser?.mustChangePassword]);
   const value: AppContextValue = {
     data, user, accounts: usingApi ? accounts : data.users.filter(account => !account.deletedAt), sessionReady, usingApi, dataLoading, dataError, refreshData, refreshAccounts,
     loadSalesReport: query => remote(() => apiSalesReport(query)),

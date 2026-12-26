@@ -1,5 +1,13 @@
 # Estado de continuidad
 
+## Egress y cambio de proyecto Supabase
+
+La actualización periódica de órdenes y clientes consulta primero `GET /api/v1/revision`. El servidor calcula una huella de las filas y solo devuelve esa cadena. El frontend vuelve a descargar los datos si la huella cambia, y conserva la actualización manual. Las bandejas suspenden sus consultas periódicas cuando la pestaña está oculta o sin conexión.
+
+Archivos principales: `server/src/app.ts`, `src/data/AppContext.tsx`, `src/data/poll.ts` y las páginas de Operación, Instalaciones y Bandejas. La prueba en `server/tests/clients.test.ts` verifica estabilidad y cambios de la huella.
+
+Para repetir comprobaciones: `npm run build`, `npm --prefix server run build` y `npm --prefix server test -- tests/clients.test.ts`. Pendiente medir el tráfico real y preparar la copia con acceso a origen y destino. El conector no devolvió proyectos. Antes de cambiar `DATABASE_URL`, comparar los datos de ambos proyectos, incluidas fotos, usuarios, abonos y secuencia de OT. Conservar el origen y suspender escrituras durante el corte.
+
 Actualizado: 2026-12-22.
 
 ## Estado actual

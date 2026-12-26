@@ -156,6 +156,20 @@ export async function createApp(db: Database, config: AppConfig): Promise<Expres
   });
   api.use('/auth/login', loginLimiter);
   api.use('/auth', auth.router);
+  api.get('/revision', auth.requireAuth, auth.requirePasswordReady, async (req, res) => {
+    const role = req.auth!.user.role;
+    const tables = ['users'];
+    if (!['INSTALADOR', 'ADMIN_INSTALADORES'].includes(role)) tables.push('clients');
+    if (['ADMINMASTER', 'ADMIN_GENERAL', 'DISENO', 'IMPRESION', 'TALLER'].includes(role)) {
+      tables.push('orders', 'order_products', 'order_product_materials', 'order_activities');
+    }
+    if (['ADMINMASTER', 'ADMIN_GENERAL'].includes(role)) tables.push('payments');
+    // Fixed identifiers only. Hash visible row versions in one snapshot, including deletions.
+    const parts = tables.map(table =>
+      `(SELECT coalesce(bit_xor(hashtextextended(id::text, xmin::text::bigint)), 0) FROM ${table})`);
+    const result = await db.query(`SELECT md5(concat_ws('|', ${parts.join(', ')})) AS revision`);
+    res.json(result.rows[0]);
+  });
   api.use('/users', auth.requireAuth, auth.requirePasswordReady, auth.requireCsrf, createUsersRouter(db));
   api.use('/clients', auth.requireAuth, auth.requirePasswordReady, auth.requireCsrf, createClientsRouter(db));
   api.use('/orders', auth.requireAuth, auth.requirePasswordReady, auth.requireCsrf, createOrdersRouter(db));

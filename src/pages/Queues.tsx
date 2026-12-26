@@ -1,3 +1,4 @@
+import { pollVisible } from '../data/poll';
 import { useEffect, useState, type FormEvent } from 'react';
 import { Link } from 'react-router-dom';
 import { ArrowRight, Check, CheckCircle2, ClipboardCheck, Clock3, Hammer, MapPin, Pencil, Plus, Printer, Ruler, Trash2, Workflow } from 'lucide-react';
@@ -126,8 +127,8 @@ function CompositeActivityQueue({ department }: { department: QueueDepartment })
       } finally { if (active) setLoading(false); }
     }
     void load(false);
-    const timer = window.setInterval(() => void load(true), 10_000);
-    return () => { active = false; window.clearInterval(timer); };
+    const stop = pollVisible(() => load(true), 10_000);
+    return () => { active = false; stop(); };
   }, [area, page, revision]);
 
   async function change(activity: OrderActivity, action: 'start' | 'complete') {
